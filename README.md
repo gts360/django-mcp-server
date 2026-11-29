@@ -50,8 +50,19 @@ Compared with upstream at `0599c7d` (v0.5.6 + 16 commits).
 - Query errors (bad pipeline, unknown field, malformed date or number) and DRF errors (validation,
   permission, not found) keep their message. On mcp 2.x they reached the client as a bare
   `Error executing tool <name>`.
-- Requests on the 2026-07-28 protocol (`server/discover`, then every call) work on stateless
-  servers. They failed with a 500: the Django-to-ASGI adapter sent a `str` header name.
+
+### Stateless mode and the 2026-07-28 protocol
+
+See [Stateful and stateless servers](#stateful-and-stateless-servers) for how the two modes differ.
+
+- **Stateless servers accept the 2026-07-28 protocol** (`server/discover`, then every call without
+  `initialize`). Upstream's mcp 1.x doesn't know this protocol. After the move to mcp 2.x these
+  requests failed with a 500, because the Django-to-ASGI adapter sent a `str` header name; that's fixed.
+- **Stateful servers answer only 2025-xx.** A 2026-07-28 client sends no session id, gets 400, and has
+  to fall back to `initialize`.
+- **Skills** are advertised only by stateless servers (2025-xx has no way to declare extensions).
+- The default is still stateful, so existing setups behave as before. Stateless is recommended unless
+  tools keep state in `self.request.session`.
 
 ### Query tool: wrong results and errors
 
@@ -111,15 +122,27 @@ Compared with upstream at `0599c7d` (v0.5.6 + 16 commits).
 
 ### 1️⃣ Install
 
-```bash
-pip install django-mcp-server
-```
-
-Or directly from GitHub:
+This fork isn't on PyPI: `pip install django-mcp-server` installs upstream, without the changes listed in
+[Differences from upstream](#differences-from-upstream). Install it from GitHub:
 
 ```bash
-pip install git+https://github.com/omarbenhamid/django-mcp-server.git
+pip install "django-mcp-server @ git+https://github.com/frutik/django-mcp-server.git"
 ```
+
+With [skills](#skills) support (adds PyYAML):
+
+```bash
+pip install "django-mcp-server[skills] @ git+https://github.com/frutik/django-mcp-server.git"
+```
+
+Pin a commit for reproducible installs, for example in `requirements.txt`:
+
+```
+django-mcp-server[skills] @ git+https://github.com/frutik/django-mcp-server.git@<commit-sha>
+```
+
+With Poetry: `poetry add "git+https://github.com/frutik/django-mcp-server.git" --extras skills`.
+With uv: `uv add "django-mcp-server[skills] @ git+https://github.com/frutik/django-mcp-server.git"`.
 
 ---
 
@@ -290,6 +313,118 @@ and `/path/to/your/project/` is the path to your django project.
 
 
 
+## Skills
+
+### What a skill is
+
+A skill is a playbook for the AI client: a Markdown file (`SKILL.md`) that explains how to do one kind
+of task with your server's tools and collections. For example, "how to build the monthly sales report":
+which collection to query, which filters always apply, a worked pipeline, how to present the result.
+
+The client sees only each skill's name and one-line description. It loads the full text when a task
+calls for it, so a skill costs context only when it's used. Tool descriptions, `instructions` and
+`extra_instructions` work the other way: they're sent to every session in full.
+
+| Put it in… | When it is… |
+|---|---|
+| a tool description or `extra_instructions` | short, and needed for almost every call ("prices are in EUR") |
+| server `instructions` | short, and true for the whole server |
+| a skill | longer guidance for one kind of task: steps, rules, examples |
+
+Skills are served through the MCP Skills extension (`io.modelcontextprotocol/skills`). In Claude Code
+they show up as `/<server>:<skill>`. Clients without skills support ignore them.
+
+### Add a skill
+
+1. **Install with the `skills` extra**, which adds PyYAML to read the skill files:
+
+   ```bash
+   pip install "django-mcp-server[skills] @ git+https://github.com/frutik/django-mcp-server.git"
+   ```
+
+2. **Point the server at a skills directory.** Use a stateless server: clients discover skills over
+   the 2026-07-28 protocol, which a stateful server can't answer (see
+   [Stateful and stateless servers](#stateful-and-stateless-servers)).
+
+   ```python
+   # settings.py
+   DJANGO_MCP_GLOBAL_SERVER_CONFIG = {
+       "stateless": True,
+       "skills": BASE_DIR / "mcp_skills",
+   }
+   ```
+
+   For a [secondary server](#secondary-mcp-endpoint), pass it to the constructor:
+   `DjangoMCP(name="reports", stateless=True, skills=BASE_DIR / "mcp_skills" / "reports")`.
+
+3. **Create the skill:**
+
+   ```bash
+   python manage.py mcp_skill monthly-sales   # --dir <path> for another server's directory
+   ```
+
+   This writes `mcp_skills/monthly-sales/SKILL.md` and a `.gitignore` that keeps editor backups out.
+
+4. **Write it.** The frontmatter between the `---` lines needs `name` (the directory name) and
+   `description`. The description is all the client sees before it loads the skill, so say what the
+   skill is for and when to use it. The body is free Markdown:
+
+   ```markdown
+   ---
+   name: monthly-sales
+   description: Build the monthly sales report (revenue and order count per status). Use when asked for sales figures for a month.
+   ---
+
+   # Monthly sales
+
+   1. Query the `order` collection. Always `$match` on `placed_at` for the month and leave out
+      `status: "cancelled"`.
+   2. Group by status:
+      `[{"$match": {...}}, {"$group": {"_id": "$status", "orders": {"$sum": 1}, "revenue": {"$sum": "$total"}}}]`
+   3. Show a table: status, orders, revenue (EUR, two decimals), then the totals.
+
+   For the layout, see [example.md](example.md).
+   ```
+
+5. **Add supporting files if you need them.** Every file in the skill's directory is published with
+   it (example output, reference tables, scripts). Link to them from `SKILL.md` by relative path. A
+   subdirectory with its own `SKILL.md` is a separate skill.
+
+6. **Restart the server.** Skills are read at startup. `runserver` restarts by itself when a skill
+   file changes.
+
+Check that it's served: `python manage.py mcp_inspect` lists each skill's `SKILL.md` under
+"Resources", with its description.
+
+```
+mcp_skills/
+  .gitignore
+  monthly-sales/
+    SKILL.md
+    example.md
+  order-lookup/
+    SKILL.md
+```
+
+### Rules and limits
+
+- **Names:** `name` is lowercase letters, digits and single hyphens (at most 64 characters), and must
+  equal the directory name. `description` is at most 1024 characters. File and directory names may use
+  letters, digits and `- . _ ~`.
+- **Frontmatter is strict YAML:** quote values that YAML libraries read differently: `'yes'`, `'no'`,
+  `'on'`, dates (`'2024-01-01'`), `'017'`, `'1e3'`. Tags, anchors, aliases and duplicate keys are
+  refused. Clients re-read `SKILL.md` and compare it with what the server sent, so it must read the
+  same everywhere.
+- **Everything is published:** every regular file in a skill directory, editor backups included, except
+  dotfiles and symbolic links. Hard links are refused. Keep secrets out.
+- **Size:** at most 512 files and 16 MiB per skill.
+- **Startup checks:** a broken skill stops the server from starting with an `ImproperlyConfigured`
+  error naming the server and the file. A file changed after startup is refused until a restart.
+- **Stateful servers:** they can only speak the older 2025-11-25 protocol, which has no way to advertise
+  extensions. Clients there see the `SKILL.md` files only as plain resources.
+- **Every client of a server sees the same skills.** For skills only some users may see, use a
+  separate server with its own authentication.
+
 ## Advanced topics
 
 ### Publish Django Rest Framework APIs as MCP Tools
@@ -406,59 +541,30 @@ DJANGO_MCP_GLOBAL_SERVER_CONFIG = {
 ```
 
 
-### Skills
+### Stateful and stateless servers
 
-A skill is a playbook the client loads when a task calls for it: how to answer a kind of question
-with your tools and collections ("totals are in cents", "always `$match` on `shop` first", a worked
-pipeline). Tool descriptions and instructions are sent to every session; a skill costs context only
-when the client loads it. Skills are served through the MCP Skills extension
-(`io.modelcontextprotocol/skills`). In Claude Code they show up as `/<server>:<skill>`.
+A server is **stateful** by default. Set `"stateless": True` in `DJANGO_MCP_GLOBAL_SERVER_CONFIG`, or
+pass `stateless=True` to a `DjangoMCP` you create, to make it **stateless**.
 
-Point a server at a directory of skill directories, each holding a `SKILL.md`:
+| | Stateful (default) | Stateless |
+|---|---|---|
+| Sessions | `initialize` opens a session and returns an `Mcp-Session-Id`, which every later request must send (400 without it, 404 once it's gone; `DELETE` ends it). | No sessions: every request stands alone. |
+| State between calls | `self.request.session` in toolsets, a [Django session](https://docs.djangoproject.com/en/5.2/topics/http/sessions/) (the session backend must be set up; the session middleware isn't needed). | None: `self.request` has no `session`. |
+| Protocol versions | 2025-xx only. A 2026-07-28 client (no `initialize`, no session id) gets 400 and must fall back to `initialize`. | 2025-xx and 2026-07-28. |
+| [Skills](#skills) | Served, but not advertised: 2025-xx has no way to declare extensions. | Advertised and served. |
+| Scaling | Any worker can serve a session, through the session backend. | Nothing to share. |
 
-```python
-DJANGO_MCP_GLOBAL_SERVER_CONFIG = {
-    "stateless": True,
-    "skills": BASE_DIR / "mcp_skills",
-}
-# or, for another server
-reports_mcp = DjangoMCP(name="reports", stateless=True, skills=BASE_DIR / "mcp_skills" / "reports")
-```
+**Choose stateless** unless your tools keep state in `self.request.session`: it accepts the newer
+protocol, which clients such as Claude Code use first, and it's the only mode where clients discover
+skills.
 
-```
-mcp_skills/
-  order-report/
-    SKILL.md          # frontmatter: name (= the directory name) and description
-    example.json      # published with the skill
-```
+Neither mode streams: every request gets one JSON response. The server can't send notifications,
+progress updates or log messages during a call, nor make requests to the client (sampling,
+elicitation, roots). That keeps it working on plain WSGI.
 
-`python manage.py mcp_skill order-report` writes a `SKILL.md` skeleton into the global server's
-directory (`--dir` for another one). Skills need PyYAML: `pip install django-mcp-server[skills]`.
-
-- **Use a stateless server.** Clients discover skills through the 2026-07-28 protocol, which a stateful
-  server can't answer (it needs a session first). There skills are only reachable as plain resources.
-- **Everything in the directory is published,** except dotfiles and symbolic links: no secrets there,
-  and ignore editor backups (`mcp_skill` adds `*~` to a `.gitignore`).
-- **Skills are read at startup.** A broken skill (a `name` that differs from its directory, no
-  `description`, YAML that reads differently across libraries such as an unquoted `yes` or date) stops
-  the server from starting. A file changed after startup is refused until a restart; `runserver`
-  restarts when a skill changes.
-- Every client of the server sees the same skills.
-
-### Session management
-
-By default the server is statefull, and state is managed as [Django session](https://docs.djangoproject.com/en/5.2/topics/http/sessions/)
-`request.session` object, so the session backend must thus be set up correctly. The 
-request object is available in `self.request` for class based toolsets.
-
-**NOTE** The session middleware is not required to be set up as MCP sessions are managed
-independently and without cookies.
-. 
-You can make the server stateless by defining : `DJANGO_MCP_GLOBAL_SERVER_CONFIG`
-
-**IMPORTANT** state is managed by django sessions, if you use low level `@mcp_server.tool()` annotation for example
-the behaviour of preserving the server instance accross calls of the base python API is not preserved due to architecture
-of django in WSGI deployments where requests can be served by different threads !
+**IMPORTANT** State lives in Django sessions, not in the server object. If you use the low level
+`@mcp_server.tool()` annotation, for example, Python state on the server instance isn't preserved
+between calls: in a WSGI deployment requests can be served by different processes and threads.
 
 ### Authorization
 

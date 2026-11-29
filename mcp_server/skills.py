@@ -306,7 +306,7 @@ def parse_frontmatter(data):
     try:
         import yaml
     except ImportError:
-        raise SkillError("PyYAML is required to read skills: pip install django-mcp-server[skills]")
+        raise SkillError("PyYAML is required to read skills: pip install pyyaml")
     block = _extract(data)
     try:
         _check_events(yaml, yaml.parse(block, Loader=yaml.SafeLoader))

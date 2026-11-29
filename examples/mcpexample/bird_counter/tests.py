@@ -605,7 +605,7 @@ class SkillsTest(TestCase):
     def test_missing_pyyaml_is_explained(self):
         self.skill("order-report")
         with mock.patch.dict(sys.modules, {"yaml": None}):
-            with self.assertRaisesRegex(ImproperlyConfigured, r"pip install django-mcp-server\[skills\]"):
+            with self.assertRaisesRegex(ImproperlyConfigured, "PyYAML is required to read skills: pip install pyyaml"):
                 self.server()
 
     def test_mcp_skill_command_writes_a_skill_that_loads(self):
