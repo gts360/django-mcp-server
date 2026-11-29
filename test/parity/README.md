@@ -64,10 +64,11 @@ PARITY_DATABASE_URL=postgres://postgres@127.0.0.1:5433/parity_django PYTHON=.ven
   `query_data_collections` text) and input schemas, ignoring pydantic `title` keys
   and a top-level `"$schema"`. Collection sections in the description are
   compared in any order.
-- **Every corpus case**: the `content` array, byte for byte. Use `--semantic`
-  to accept JSON that only differs in formatting. When the golden output is an
-  error, only "it is an error" is checked, from the same tool; the wording may
-  differ. `structuredContent` is not compared.
+- **Every corpus case**: the `content` array, byte for byte, error messages
+  included. Use `--semantic` to accept JSON that only differs in formatting, and
+  `--loose-errors` to accept any error, from the same tool, where the golden has
+  one (for a port that words errors differently). `structuredContent` is not
+  compared.
 - A case with `"parity_deviation"` in the corpus is reported as `dev`, not as
   a failure.
 

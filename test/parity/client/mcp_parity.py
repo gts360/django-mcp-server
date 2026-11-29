@@ -14,10 +14,10 @@ golden set or compares a target against the golden set.
 
 Compared: HTTP/session behaviour (status codes, Mcp-Session-Id presence,
 WWW-Authenticate), tools/list (names, descriptions, input schemas without
-pydantic "title" keys) and every corpus case (content, isError). For cases the
-reference answers with an error, only "it is an error" is compared (from the
-same tool: a tool missing on the target never counts): the port is allowed to
-word errors differently. structuredContent is ignored.
+pydantic "title" keys) and every corpus case (content, isError), error text
+included. With --loose-errors, a case the reference answers with an error only
+needs an error (from the same tool: a tool missing on the target never counts),
+so a port may word errors differently. structuredContent is ignored.
 """
 import argparse
 import difflib
@@ -269,10 +269,14 @@ def ends_with_group(case):
     return bool(pipeline) and isinstance(pipeline[-1], dict) and "$group" in pipeline[-1]
 
 
-def compare_case(expected, actual, semantic, unordered=False):
+def compare_case(expected, actual, semantic, unordered=False, loose_errors=False):
     if _is_error(expected):
-        return [] if _is_error(actual) else [f"expected an error, got {json.dumps(actual)[:300]}"]
-    if _is_error(actual):
+        if not _is_error(actual):
+            return [f"expected an error, got {json.dumps(actual)[:300]}"]
+        # Tool errors are compared by their text, unless a port may word them differently.
+        if loose_errors or "result" not in expected or "result" not in actual:
+            return []
+    elif _is_error(actual):
         return [f"unexpected error: {json.dumps(actual, ensure_ascii=False)[:500]}"]
     ec, ac = expected["result"].get("content", []), actual["result"].get("content", [])
     if len(ec) != len(ac):
@@ -311,7 +315,7 @@ def _compare_text(where, e, a, semantic):
     return [f"{where} differs\n{_diff(e, a)}"]
 
 
-def check(servers, exp_dir, semantic, only=None, http_only=False):
+def check(servers, exp_dir, semantic, only=None, http_only=False, loose_errors=False):
     failures = 0
     deviations = 0
 
@@ -348,7 +352,8 @@ def check(servers, exp_dir, semantic, only=None, http_only=False):
             continue
         case = data["case"]
         if case.get("parity_deviation"):
-            problems = compare_case(json.loads(exp_file.read_text())["response"], data["response"], semantic)
+            problems = compare_case(json.loads(exp_file.read_text())["response"], data["response"], semantic,
+                                    loose_errors=loose_errors)
             if problems:
                 deviations += 1
                 print(f"dev  case {cid}: {case['parity_deviation']}")
@@ -362,7 +367,7 @@ def check(servers, exp_dir, semantic, only=None, http_only=False):
             report(f"case {cid}", [f"tool {tool!r} is not published on the {case['server']} server"])
             continue
         report(f"case {cid}", compare_case(json.loads(exp_file.read_text())["response"], data["response"], semantic,
-                                           unordered=ends_with_group(case)))
+                                           unordered=ends_with_group(case), loose_errors=loose_errors))
 
     total = len(cases) + (0 if only else len(tools) + len(exp_http))
     note = f", {deviations} documented deviation(s)" if deviations else ""
@@ -380,6 +385,8 @@ def main():
     ap.add_argument("--expected", type=Path, default=EXPECTED, help="golden directory (record writes here)")
     ap.add_argument("--semantic", action="store_true", help="accept JSON text that differs only in bytes")
     ap.add_argument("--only", help="comma-separated case ids")
+    ap.add_argument("--loose-errors", action="store_true",
+                    help="accept any error where the golden has one (for ports that word errors differently)")
     ap.add_argument("--http-only", action="store_true", help="check only the HTTP/session scenarios (milestone M1)")
     args = ap.parse_args()
 
@@ -392,7 +399,7 @@ def main():
     if args.mode == "record":
         record(servers, args.expected, only)
         return 0
-    return check(servers, args.expected, args.semantic, only, args.http_only)
+    return check(servers, args.expected, args.semantic, only, args.http_only, args.loose_errors)
 
 
 if __name__ == "__main__":
