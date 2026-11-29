@@ -415,3 +415,200 @@ class PublishedCollectionsTest(TestCase):
         # A $sort before $group must not split the groups by the sorted column.
         self.assertEqual(sum(r["n"] for r in rows), 4)
         self.assertEqual(len(rows), len({r["location"] for r in rows}))
+
+
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management import call_command
+from django.test import RequestFactory
+
+from mcp_server.djangomcp import DjangoMCP
+from mcp_server.views import MCPServerStreamableHttpView
+
+MODERN_META = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {},
+               "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "0"}}
+
+
+class SkillsTest(TestCase):
+    """`skills=` publishes SKILL.md playbooks through the MCP Skills extension (SEP-2640)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+
+    def skill(self, name, frontmatter=None, body="Steps.", root=None):
+        directory = (root or self.root) / name
+        directory.mkdir(parents=True)
+        frontmatter = frontmatter if frontmatter is not None else f"name: {name}\ndescription: How to {name}."
+        (directory / "SKILL.md").write_text(f"---\n{frontmatter}\n---\n\n{body}\n")
+        return directory
+
+    def rpc(self, server, method, params=None, session=None, modern=True):
+        params = dict(params or {})
+        headers = {"HTTP_ACCEPT": "application/json, text/event-stream"}
+        if modern:
+            params["_meta"] = MODERN_META
+            headers.update(HTTP_MCP_PROTOCOL_VERSION="2026-07-28", HTTP_MCP_METHOD=method)
+            if "uri" in params:
+                headers["HTTP_MCP_NAME"] = params["uri"]
+        if session:
+            headers["HTTP_MCP_SESSION_ID"] = session
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+        view = MCPServerStreamableHttpView.as_view(mcp_server=server)
+        response = view(RequestFactory().post("/mcp", body, content_type="application/json", **headers))
+        return json.loads(response.content), response
+
+    def server(self, skills=None, stateless=True):
+        return DjangoMCP("ops", stateless=stateless, skills=self.root if skills is None else skills)
+
+    def test_advertises_lists_and_serves_the_skill(self):
+        self.skill("order-report", body="Group orders by status.")
+        server = self.server()
+
+        discover, _ = self.rpc(server, "server/discover")
+        self.assertIn("io.modelcontextprotocol/skills", discover["result"]["capabilities"]["extensions"])
+
+        listed = self.rpc(server, "skills/list")[0]["result"]["skills"]
+        self.assertEqual([s["uri"] for s in listed], ["skill://order-report/SKILL.md"])
+        self.assertEqual(listed[0]["frontmatter"], {"name": "order-report", "description": "How to order-report."})
+
+        read = self.rpc(server, "resources/read", {"uri": "skill://order-report/SKILL.md"})[0]
+        self.assertIn("Group orders by status.", read["result"]["contents"][0]["text"])
+        self.assertEqual(read["result"]["contents"][0]["mimeType"], "text/markdown")
+
+        got = self.rpc(server, "skills/get", {"uri": "skill://order-report/SKILL.md"})[0]
+        self.assertEqual(got["result"]["skill"], listed[0])
+
+    def test_supporting_files_digests_and_listing(self):
+        directory = self.skill("order-report")
+        (directory / "example.json").write_bytes(b'{"status": "paid"}\r\n')
+        (directory / "logo.bin").write_bytes(b"\xff\x00\xfe")
+        (directory / ".hidden").write_text("not published")
+        os.symlink(directory / "example.json", directory / "link.json")
+        server = self.server()
+
+        entry = self.rpc(server, "skills/list")[0]["result"]["skills"][0]
+        files = {r["uri"]: r for r in entry["resources"]}
+        self.assertEqual(sorted(files), ["skill://order-report/SKILL.md", "skill://order-report/example.json",
+                                         "skill://order-report/logo.bin"])
+        raw = (directory / "example.json").read_bytes()
+        self.assertEqual(files["skill://order-report/example.json"],
+                         {"uri": "skill://order-report/example.json", "size": len(raw),
+                          "digest": "sha256:" + hashlib.sha256(raw).hexdigest()})
+
+        blob = self.rpc(server, "resources/read", {"uri": "skill://order-report/logo.bin"})[0]
+        self.assertEqual(blob["result"]["contents"][0]["blob"], "/wD+")
+
+        # Only the manifest is listed as a resource; supporting files are read through it.
+        resources = self.rpc(server, "resources/list")[0]["result"]["resources"]
+        self.assertEqual([(r["uri"], r["mimeType"]) for r in resources], [("skill://order-report/SKILL.md", "text/markdown")])
+
+    def test_nested_skill_is_published_and_listed_by_the_enclosing_one(self):
+        outer = self.skill("reports")
+        self.skill("monthly", root=outer)
+        skills = {s["uri"]: s for s in self.rpc(self.server(), "skills/list")[0]["result"]["skills"]}
+        self.assertEqual(sorted(skills), ["skill://reports/SKILL.md", "skill://reports/monthly/SKILL.md"])
+        self.assertIn("skill://reports/monthly/SKILL.md", [r["uri"] for r in skills["skill://reports/SKILL.md"]["resources"]])
+
+    def test_refused_uris(self):
+        self.skill("order-report")
+        server = self.server()
+        for method, uri, message in [("skills/get", "skill://other/SKILL.md", "Skill not found"),
+                                     ("skills/get", "skill://order-report/notes.md", "not a skill SKILL.md URI"),
+                                     ("resources/read", "skill://order-report/../secret", "Skill file not found"),
+                                     ("resources/read", "skill://order-report/missing.md", "Skill file not found")]:
+            error = self.rpc(server, method, {"uri": uri})[0]["error"]
+            self.assertEqual((error["code"], error["data"]), (-32602, {"uri": uri}), uri)
+            self.assertIn(message, error["message"])
+
+    def test_changed_file_is_refused(self):
+        directory = self.skill("order-report")
+        server = self.server()
+        (directory / "SKILL.md").write_text("---\nname: order-report\ndescription: Edited.\n---\n")
+        with self.assertLogs("mcp_server.djangomcp", "ERROR"):
+            error = self.rpc(server, "resources/read", {"uri": "skill://order-report/SKILL.md"})[0]["error"]
+        self.assertEqual(error["code"], -32603)
+        self.assertEqual(error["message"], "Skill file changed since registration")
+
+    def test_server_without_skills_is_unchanged(self):
+        capabilities = self.rpc(DjangoMCP("plain", stateless=True), "server/discover")[0]["result"]["capabilities"]
+        self.assertNotIn("extensions", capabilities)
+
+    def test_two_servers_publish_a_skill_of_the_same_name(self):
+        self.skill("order-report", root=self.root / "a")
+        self.skill("order-report", root=self.root / "b")
+        for sub in ("a", "b"):
+            self.assertEqual(len(self.rpc(self.server(self.root / sub), "skills/list")[0]["result"]["skills"]), 1)
+
+    def test_stateful_server_serves_skills_without_advertising_them(self):
+        # 2026-07-28 clients can't reach a stateful server (no session), and 2025-xx has no extensions.
+        self.skill("order-report")
+        server = self.server(stateless=False)
+        init = {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}
+        result, response = self.rpc(server, "initialize", init, modern=False)
+        self.assertNotIn("extensions", result["result"]["capabilities"])
+        session = response.headers["Mcp-Session-Id"]
+        listed = self.rpc(server, "skills/list", session=session, modern=False)[0]["result"]["skills"]
+        self.assertEqual(len(listed), 1)
+
+    def test_broken_skills_fail_at_startup_naming_the_server(self):
+        cases = {
+            "a name that differs from its directory": ("order-report", "name: other-name\ndescription: x."),
+            "no description": ("order-report", "name: order-report"),
+            "a name breaking the naming rules": ("Order_Report", "name: Order_Report\ndescription: x."),
+            "a YAML 1.1 boolean": ("order-report", "name: order-report\ndescription: x.\nenabled: yes"),
+            "a date": ("order-report", "name: order-report\ndescription: x.\nsince: 2024-01-01"),
+            "an alias": ("order-report", "name: order-report\ndescription: &d x.\nsummary: *d"),
+            "a tag": ("order-report", "name: order-report\ndescription: !!str x."),
+            "a duplicate key": ("order-report", "name: order-report\ndescription: x.\ndescription: y."),
+        }
+        for problem, (directory, frontmatter) in cases.items():
+            with self.subTest(problem):
+                shutil.rmtree(self.root)
+                self.root.mkdir()
+                self.skill(directory, frontmatter)
+                with self.assertRaisesRegex(ImproperlyConfigured, "MCP server 'ops' skills:"):
+                    self.server()
+
+    def test_quoted_values_and_yaml_1_2_safe_scalars_are_kept(self):
+        self.skill("order-report", "name: order-report\ndescription: x.\nenabled: 'yes'\nsince: '2024-01-01'\n"
+                                   "allowed-tools: [query_data_collections]\nlimit: 10\nratio: 0.5\nextra: null")
+        frontmatter = self.server().skills[0].frontmatter
+        self.assertEqual(frontmatter["enabled"], "yes")
+        self.assertEqual(frontmatter["since"], "2024-01-01")
+        self.assertEqual(frontmatter["allowed-tools"], ["query_data_collections"])
+        self.assertEqual((frontmatter["limit"], frontmatter["ratio"], frontmatter["extra"]), (10, 0.5, None))
+
+    def test_bad_skills_roots(self):
+        with self.assertRaisesRegex(ImproperlyConfigured, "No directory holding a SKILL.md"):
+            self.server()
+        (self.root / "SKILL.md").write_text("---\nname: x\ndescription: x.\n---\n")
+        with self.assertRaisesRegex(ImproperlyConfigured, "holds a SKILL.md itself"):
+            self.server()
+        with self.assertRaisesRegex(ImproperlyConfigured, "cannot be resolved"):
+            self.server(self.root / "missing")
+
+    def test_hard_link_is_refused(self):
+        directory = self.skill("order-report")
+        os.link(directory / "SKILL.md", self.root / "elsewhere.md")
+        with self.assertRaisesRegex(ImproperlyConfigured, "more than one hard link"):
+            self.server()
+
+    def test_missing_pyyaml_is_explained(self):
+        self.skill("order-report")
+        with mock.patch.dict(sys.modules, {"yaml": None}):
+            with self.assertRaisesRegex(ImproperlyConfigured, r"pip install django-mcp-server\[skills\]"):
+                self.server()
+
+    def test_mcp_skill_command_writes_a_skill_that_loads(self):
+        call_command("mcp_skill", "order-report", dir=str(self.root), stdout=open(os.devnull, "w"))
+        self.assertEqual((self.root / ".gitignore").read_text(), "*~\n")
+        self.assertEqual(self.server().skills[0].name, "order-report")

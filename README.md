@@ -330,6 +330,45 @@ DJANGO_MCP_GLOBAL_SERVER_CONFIG = {
 ```
 
 
+### Skills
+
+A skill is a playbook the client loads when a task calls for it: how to answer a kind of question
+with your tools and collections ("totals are in cents", "always `$match` on `shop` first", a worked
+pipeline). Tool descriptions and instructions are sent to every session; a skill costs context only
+when the client loads it. Skills are served through the MCP Skills extension
+(`io.modelcontextprotocol/skills`). In Claude Code they show up as `/<server>:<skill>`.
+
+Point a server at a directory of skill directories, each holding a `SKILL.md`:
+
+```python
+DJANGO_MCP_GLOBAL_SERVER_CONFIG = {
+    "stateless": True,
+    "skills": BASE_DIR / "mcp_skills",
+}
+# or, for another server
+reports_mcp = DjangoMCP(name="reports", stateless=True, skills=BASE_DIR / "mcp_skills" / "reports")
+```
+
+```
+mcp_skills/
+  order-report/
+    SKILL.md          # frontmatter: name (= the directory name) and description
+    example.json      # published with the skill
+```
+
+`python manage.py mcp_skill order-report` writes a `SKILL.md` skeleton into the global server's
+directory (`--dir` for another one). Skills need PyYAML: `pip install django-mcp-server[skills]`.
+
+- **Use a stateless server.** Clients discover skills through the 2026-07-28 protocol, which a stateful
+  server can't answer (it needs a session first). There skills are only reachable as plain resources.
+- **Everything in the directory is published,** except dotfiles and symbolic links: no secrets there,
+  and ignore editor backups (`mcp_skill` adds `*~` to a `.gitignore`).
+- **Skills are read at startup.** A broken skill (a `name` that differs from its directory, no
+  `description`, YAML that reads differently across libraries such as an unquoted `yes` or date) stops
+  the server from starting. A file changed after startup is refused until a restart; `runserver`
+  restarts when a skill changes.
+- Every client of the server sees the same skills.
+
 ### Session management
 
 By default the server is statefull, and state is managed as [Django session](https://docs.djangoproject.com/en/5.2/topics/http/sessions/)
@@ -473,6 +512,7 @@ Refer to this [list of clients](https://modelcontextprotocol.io/clients)
    - name: a  name for the server
    - instructions: global instructions
    - stateless : when set to 'True' the server will not manage sessions 
+   - skills : a directory of skill directories to publish (see Skills)
 
 - **DJANGO_MCP_AUTHENTICATION_CLASSES** (default to no authentication) a list of reference to Django Rest Framework authentication classes to enfors in the main MCP view.
 - **DJANGO_MCP_GET_SERVER_INSTRUCTIONS_TOOL** (default=True) if true a tool will be offered to obtain global instruction and tools will instruct the agent to use it, as agents do not always have the MCP server global instructions included in their system prompt.

@@ -1,5 +1,15 @@
+from pathlib import Path
+
 from django.apps import AppConfig
+from django.utils.autoreload import autoreload_started
 from django.utils.module_loading import autodiscover_modules
+
+
+def _watch_skills(sender, **kwargs):
+    # A skill file changed after startup is refused until a restart: in development, restart on edits.
+    from .djangomcp import skills_dirs
+    for directory in skills_dirs:
+        sender.watch_dir(Path(directory), "**/*")
 
 
 class McpServerConfig(AppConfig):
@@ -10,3 +20,4 @@ class McpServerConfig(AppConfig):
         autodiscover_modules('mcp')
         from .djangomcp import init
         init()
+        autoreload_started.connect(_watch_skills)

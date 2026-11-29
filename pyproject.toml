@@ -27,6 +27,9 @@ classifiers = [
     "License :: OSI Approved :: MIT License",
 ]
 
+[project.optional-dependencies]
+skills = ["pyyaml (>=6.0)"]
+
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
@@ -38,5 +41,6 @@ djangorestframework = "^3.16.0"
 pytest-django = "^4.11.1"
 uvicorn = "^0.34.3"
 djangorestframework-csv = "^3.0.2"
+pyyaml = "^6.0"
 drf-excel = "^2.5.3"
 
