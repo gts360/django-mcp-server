@@ -23,6 +23,77 @@ Licensed under the **MIT License**.
 
 ---
 
+> [!IMPORTANT]
+> **This is a fork** of [gts360/django-mcp-server](https://github.com/gts360/django-mcp-server).
+> It runs on mcp 2.x, fixes bugs in the query tool (several of which exposed data a collection doesn't publish),
+> and adds features. See [Differences from upstream](#differences-from-upstream).
+
+## Differences from upstream
+
+Compared with upstream at `0599c7d` (v0.5.6 + 16 commits).
+
+### Breaking changes
+
+- **Requires mcp 2.x** (`mcp>=2.0.0,<3`).
+- **Queries stay inside what a collection publishes.** `fields`, `exclude_fields` and `get_queryset()`
+  now bound what `query_data_collections` can read, also through `$lookup`. Clients that read
+  unpublished columns or joined rows outside a scope now get an error or `null`.
+- **Exceptions in custom tools are hidden from the client** (mcp 2.x default): the client sees
+  `Error executing tool <name>`. Raise `mcp.server.mcpserver.exceptions.ToolError` to show a message.
+- **Stricter pipelines:** a `$sort` direction other than `1`/`-1` and a `$project` mixing inclusion and
+  exclusion are errors.
+
+### mcp 2.x support
+
+- Runs on mcp 2.x: `FastMCP` → `MCPServer` (from upstream PR #70). Upstream fails on import with
+  mcp 2.x: `cannot import name 'FastMCP' from 'mcp.server'`.
+- Query errors (bad pipeline, unknown field, malformed date or number) and DRF errors (validation,
+  permission, not found) keep their message. On mcp 2.x they reached the client as a bare
+  `Error executing tool <name>`.
+- Requests on the 2026-07-28 protocol (`server/discover`, then every call) work on stateless
+  servers. They failed with a 500: the Django-to-ASGI adapter sent a `str` header name.
+
+### Query tool: wrong results and errors
+
+- A `$lookup` on a reference with `_id` inside its name (`billing_identity`) works; it failed.
+- `{"$sum": 1}` and `{"$count": 1}` work on models whose primary key isn't `id`; they failed.
+- `$sort` on a lookup alias field (`c.name`) and `alias._id` work; they failed.
+- `$skip` and `$limit` apply in pipeline order: `$skip` always ran after `$limit`, so
+  `[{"$skip": 2}, {"$limit": 3}]` returned 1 row.
+- A `$match`, `$sort`, `$search` or `$group` after `$limit` works on the rows inside the limit; it failed
+  ("Cannot filter a query once a slice has been taken").
+- Keys next to `$and`/`$or`/`$nor` in a `$match` are applied: `{"$or": [...], "customer": 2}`
+  ignored `customer` and returned every customer's rows.
+- `$group` without accumulators returns one row per group, not one per record. `{"_id": {}}` is one
+  group of every row.
+- A `$sort` before a `$group` by field no longer splits the groups by the sorted column.
+
+### Query tool: data a collection doesn't publish
+
+- Without `$project`, rows held every column of the model, including fields left out of `fields` or
+  listed in `exclude_fields`. They now hold the published fields.
+- `$match`, `$sort`, `$group`, `$project` and lookup aliases could reach any column, also through
+  `__` paths (`customer__email`) and Django lookups in field names (`name__icontains`, which also
+  bypassed `extra_filters`). They now reach published fields and the primary key only.
+- `$lookup` ignored the target collection's `get_queryset()`, so a join read rows the collection
+  hides (another tenant's, say). It now reads through it: a reference outside it reads as `null`.
+- `$lookup.from` wasn't checked against the reference, so a join could reach a model no collection
+  publishes. It must now name the collection the reference points at (a proxy of its model counts).
+- `$text` and `$search` searched fields listed in `exclude_fields`.
+
+### Query tool: other changes
+
+- `$project` supports exclusion: `{"status": 0}` drops fields, `{"_id": 0}` the primary key.
+- An empty result returns `[]` instead of no content.
+
+### Testing
+
+- A parity suite (`test/parity/`, from [ror-mcp-server](https://github.com/frutik/ror-mcp-server)):
+  a reference app, 119 recorded calls and their exact output on SQLite, PostgreSQL and MySQL.
+  See [test/parity/README.md](test/parity/README.md).
+
+---
+
 ## Features
 
 - Expose Django models and logic as **MCP tools**.
