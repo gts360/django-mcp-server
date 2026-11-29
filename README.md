@@ -26,7 +26,7 @@ Licensed under the **MIT License**.
 > [!IMPORTANT]
 > **This is a fork** of [gts360/django-mcp-server](https://github.com/gts360/django-mcp-server).
 > It runs on mcp 2.x, fixes bugs in the query tool (several of which exposed data a collection doesn't publish),
-> and adds skills. See [Differences from upstream](#differences-from-upstream).
+> and adds skills and confirmations. See [Differences from upstream](#differences-from-upstream).
 
 ## Differences from upstream
 
@@ -101,6 +101,11 @@ See [Stateful and stateless servers](#stateful-and-stateless-servers) for how th
 
 - **Skills:** `DjangoMCP(skills=<dir>)` publishes `SKILL.md` playbooks through the MCP Skills extension
   (`io.modelcontextprotocol/skills`), ported from ror-mcp-server. See [Skills](#skills).
+- **Confirming writes:** `@confirm` on a toolset method makes the client ask the user before the tool
+  runs (MCP elicitation), ported from ror-mcp-server. See
+  [Asking the user before a tool runs](#asking-the-user-before-a-tool-runs).
+- `requestState` (multi-round tool calls) is sealed with a key from `SECRET_KEY`, so every worker
+  accepts it. The SDK's default key is per process.
 
 ### Testing
 
@@ -424,6 +429,52 @@ mcp_skills/
   extensions. Clients there see the `SKILL.md` files only as plain resources.
 - **Every client of a server sees the same skills.** For skills only some users may see, use a
   separate server with its own authentication.
+
+## Asking the user before a tool runs
+
+`@confirm` makes the client ask the user before a tool runs. The client shows a form with the tool's
+name and every argument, and the tool runs only if the user accepts. Use it for tools that change or
+delete data.
+
+```python
+from mcp_server import MCPToolset, confirm
+
+class RefundTools(MCPToolset):
+    mcp_server = support_mcp          # a stateless server, see below
+
+    @confirm
+    def refund_order(self, order_id: int) -> str:
+        """Refund an order in full."""
+        ...
+
+    @confirm(when=lambda args: args["amount"] > 100)   # ask only for larger refunds
+    def refund(self, order_id: int, amount: float) -> str:
+        ...
+```
+
+How it works: on the first call the server answers "input required" (MCP 2026-07-28, SEP-2322) with
+a confirmation form instead of running the tool. The client asks the user and calls the tool again with
+the answer. The tool's code runs only then, once, and only after "accept". On "decline" or "cancel" the
+client gets a normal result, "The user declined refund_order.", so the model doesn't retry.
+
+**Requirements and limits:**
+
+- **A stateless server.** Clients confirm over MCP 2026-07-28, which only stateless servers accept (see
+  [Stateful and stateless servers](#stateful-and-stateless-servers)). `@confirm` on a stateful server's
+  toolset raises `ImproperlyConfigured` at startup.
+- **A client that supports form elicitation** on MCP 2026-07-28. Other clients get an error and the tool
+  doesn't run.
+- **Arguments up to 2 KiB.** The user must see everything that will run, so longer arguments are refused,
+  not cut.
+- **Not authorization.** The client produces the answer: a client can send "accept" without asking anyone.
+  Check permissions in your authentication and in the tool itself.
+- **Safe to repeat.** The answer is sealed and bound to this server, this tool and these exact arguments,
+  so it can't approve a different call. But for 10 minutes the same accepted call can be sent again, and
+  runs again. A `@confirm` tool must be safe to run twice.
+- **Sealed with a key from `SECRET_KEY`.** Every worker accepts what another one issued. Rotating `SECRET_KEY`
+  cancels pending confirmations unless the old key is in `SECRET_KEY_FALLBACKS`.
+- `@confirm` tools return plain text content, without `structuredContent` or an output schema.
+- `@confirm` works on `MCPToolset` methods; DRF tools and the query tool don't use it.
 
 ## Advanced topics
 

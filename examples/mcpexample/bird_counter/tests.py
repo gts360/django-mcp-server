@@ -612,3 +612,185 @@ class SkillsTest(TestCase):
         call_command("mcp_skill", "order-report", dir=str(self.root), stdout=open(os.devnull, "w"))
         self.assertEqual((self.root / ".gitignore").read_text(), "*~\n")
         self.assertEqual(self.server().skills[0].name, "order-report")
+
+
+from django.conf import settings
+
+from mcp_server import MCPToolset, confirm
+
+
+class ConfirmTest(TestCase):
+    """`@confirm` asks the user before a tool runs, through an `input_required` result (SEP-2322)."""
+
+    def setUp(self):
+        self.runs = []
+        runs = self.runs
+        self.server = DjangoMCP("ops", stateless=True)
+
+        class RefundTools(MCPToolset):
+            mcp_server = self.server
+
+            @confirm
+            def refund_order(self, order_id: int) -> str:
+                runs.append(order_id)
+                return f"refunded {order_id}"
+
+            @confirm(when=lambda args: args["amount"] > 100)
+            def refund(self, order_id: int, amount: float) -> str:
+                runs.append((order_id, amount))
+                return "refunded"
+
+            @confirm
+            def annotate(self, note: str) -> str:
+                return "noted"
+
+        self.server.register_mcptoolset(RefundTools())
+
+    def call(self, name, arguments, elicitation=True, state=None, answer=None, server=None):
+        meta = dict(MODERN_META)
+        meta["io.modelcontextprotocol/clientCapabilities"] = {"elicitation": {"form": {}}} if elicitation else {}
+        params = {"name": name, "arguments": arguments, "_meta": meta}
+        if state is not None:
+            params["requestState"] = state
+        if answer is not None:
+            params["inputResponses"] = {"confirm": answer}
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params})
+        view = MCPServerStreamableHttpView.as_view(mcp_server=server or self.server)
+        response = view(RequestFactory().post(
+            "/mcp", body, content_type="application/json", HTTP_ACCEPT="application/json, text/event-stream",
+            HTTP_MCP_PROTOCOL_VERSION="2026-07-28", HTTP_MCP_METHOD="tools/call", HTTP_MCP_NAME=name))
+        return json.loads(response.content)
+
+    def ask(self, name="refund_order", arguments=None):
+        result = self.call(name, arguments or {"order_id": 7})["result"]
+        self.assertEqual(result["resultType"], "input_required")
+        return result
+
+    def test_asks_first_and_runs_once_after_accept(self):
+        asked = self.ask()
+        request = asked["inputRequests"]["confirm"]
+        self.assertEqual(request["method"], "elicitation/create")
+        self.assertEqual(request["params"]["mode"], "form")
+        self.assertIn("Run refund_order with these arguments?", request["params"]["message"])
+        self.assertIn('"order_id": 7', request["params"]["message"])
+        self.assertEqual(request["params"]["requestedSchema"], {"type": "object", "properties": {}})
+        self.assertNotIn("django_mcp.confirm", asked["requestState"])  # sealed, not readable
+        self.assertEqual(self.runs, [])
+
+        done = self.call("refund_order", {"order_id": 7}, state=asked["requestState"],
+                         answer={"action": "accept", "content": {}})["result"]
+        self.assertEqual(done["content"][0]["text"], "refunded 7")
+        self.assertEqual(self.runs, [7])
+
+    def test_decline_and_cancel_return_a_normal_result_and_do_not_run(self):
+        for action in ("decline", "cancel"):
+            asked = self.ask()
+            result = self.call("refund_order", {"order_id": 7}, state=asked["requestState"],
+                               answer={"action": action})["result"]
+            self.assertFalse(result["isError"])
+            self.assertEqual(result["content"][0]["text"], "The user declined refund_order.")
+        self.assertEqual(self.runs, [])
+
+    def test_an_answer_without_our_state_asks_again(self):
+        result = self.call("refund_order", {"order_id": 7}, answer={"action": "accept", "content": {}})["result"]
+        self.assertEqual(result["resultType"], "input_required")
+        self.assertEqual(self.runs, [])
+
+    def test_state_is_bound_to_the_arguments_the_tool_and_its_seal(self):
+        state = self.ask()["requestState"]
+        accept = {"action": "accept", "content": {}}
+        for name, arguments, forged in [("refund_order", {"order_id": 8}, state),
+                                        ("annotate", {"note": "x"}, state),
+                                        ("refund_order", {"order_id": 7}, state[:-4] + "AAAA")]:
+            error = self.call(name, arguments, state=forged, answer=accept)["error"]
+            self.assertEqual((error["code"], error["message"]), (-32602, "Invalid or expired requestState"))
+        self.assertEqual(self.runs, [])
+
+    def test_another_worker_accepts_the_state(self):
+        # Same SECRET_KEY, same server name: a retry can land on any process.
+        state = self.ask()["requestState"]
+        other = DjangoMCP("ops", stateless=True)
+        runs = self.runs
+
+        class RefundTools(MCPToolset):
+            mcp_server = other
+
+            @confirm
+            def refund_order(self, order_id: int) -> str:
+                runs.append(order_id)
+                return "refunded"
+
+        other.register_mcptoolset(RefundTools())
+        self.call("refund_order", {"order_id": 7}, state=state, answer={"action": "accept", "content": {}}, server=other)
+        self.assertEqual(self.runs, [7])
+
+    def test_secret_key_rotation(self):
+        from django.test import override_settings
+        state = self.ask()["requestState"]
+        accept = {"action": "accept", "content": {}}
+        new_key = "another-secret-key-of-at-least-thirty-two-chars"
+        with override_settings(SECRET_KEY=new_key):
+            rotated = DjangoMCP("ops", stateless=True)
+        with override_settings(SECRET_KEY=new_key, SECRET_KEY_FALLBACKS=[settings.SECRET_KEY]):
+            with_fallback = DjangoMCP("ops", stateless=True)
+        for server in (rotated, with_fallback):
+            class RefundTools(MCPToolset):
+                mcp_server = server
+
+                @confirm
+                def refund_order(self, order_id: int) -> str:
+                    return "refunded"
+
+            server.register_mcptoolset(RefundTools())
+        error = self.call("refund_order", {"order_id": 7}, state=state, answer=accept, server=rotated)["error"]
+        self.assertEqual(error["message"], "Invalid or expired requestState")
+        result = self.call("refund_order", {"order_id": 7}, state=state, answer=accept, server=with_fallback)["result"]
+        self.assertEqual(result["content"][0]["text"], "refunded")
+
+    def test_when_decides_per_call(self):
+        small = self.call("refund", {"order_id": 1, "amount": 50})["result"]
+        self.assertEqual(small["content"][0]["text"], "refunded")
+        self.ask("refund", {"order_id": 2, "amount": 500})
+        self.assertEqual(self.runs, [(1, 50.0)])
+
+    def test_refused_without_form_elicitation(self):
+        result = self.call("refund_order", {"order_id": 7}, elicitation=False)["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual(result["content"][0]["text"],
+                         "refund_order needs a client that supports elicitation (MCP 2026-07-28).")
+        self.assertEqual(self.runs, [])
+
+    def test_refused_on_2025_protocol(self):
+        view = MCPServerStreamableHttpView.as_view(mcp_server=self.server)
+        accept = "application/json, text/event-stream"
+
+        def post(body):
+            return json.loads(view(RequestFactory().post("/mcp", json.dumps(body), content_type="application/json",
+                                                         HTTP_ACCEPT=accept)).content)
+
+        post({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {"elicitation": {"form": {}}},
+            "clientInfo": {"name": "t", "version": "0"}}})
+        result = post({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                       "params": {"name": "refund_order", "arguments": {"order_id": 7}}})["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("needs a client that supports elicitation", result["content"][0]["text"])
+        self.assertEqual(self.runs, [])
+
+    def test_arguments_too_long_to_show_are_refused(self):
+        result = self.call("annotate", {"note": "x" * 3000})["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("too long to show", result["content"][0]["text"])
+
+    def test_stateful_server_is_refused_at_startup(self):
+        stateful = DjangoMCP("stateful")
+
+        class StatefulTools(MCPToolset):
+            mcp_server = stateful
+
+            @confirm
+            def delete_everything(self) -> str:
+                return "gone"
+
+        with self.assertRaisesRegex(ImproperlyConfigured, "delete_everything uses @confirm, which needs a stateless"):
+            stateful.register_mcptoolset(StatefulTools())
