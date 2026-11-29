@@ -86,13 +86,12 @@ them changes the goldens:
 - `BigAutoField` PKs come out as `bsonType: "int"` (`IntegerField` matches first).
 - `$group` by a single field puts the key under the field's name (`"status"`),
   not under `_id`. Alias paths become nested objects (`{"p": {"category": 2}}`).
-- `$and`/`$or`/`$nor` return early, so other keys in the same `$match` object
-  are silently dropped (`match-or-ignores-siblings`).
-- `$sort` doesn't translate `alias.field` and fails (`sort-on-alias`).
 - Decimals render as JSON floats in query results (`499.9`). DRF serializers
   (tool output) render them as strings (`"1398.00"`). Averages carry SQLite
   float noise (`1016.16333333333`).
 - CSV output sorts columns alphabetically, flattens JSON columns
   (`metadata.channel`), and prints datetimes as `2024-11-26 12:23:00+00:00`.
 - Custom tools: a `dict` return is pretty-printed JSON (indent 2), and a
-  `list` return becomes one text content per element.
+  `list` return becomes one text content per element. On mcp 2.x an exception
+  in a custom tool reaches the client as a bare `Error executing tool <name>`;
+  query and DRF tool errors keep their message.

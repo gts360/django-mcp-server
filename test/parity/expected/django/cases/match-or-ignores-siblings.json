@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "keys next to $or are silently dropped (returns early)",
+    "covers": "keys next to $or are ANDed with it",
     "id": "match-or-ignores-siblings",
     "pipeline": [
       {
@@ -37,7 +37,7 @@
     "result": {
       "content": [
         {
-          "text": "[{\"number\":\"ORD-1002\",\"customer\":2},{\"number\":\"ORD-1003\",\"customer\":1},{\"number\":\"ORD-1006\",\"customer\":2},{\"number\":\"ORD-1007\",\"customer\":5},{\"number\":\"ORD-1010\",\"customer\":6},{\"number\":\"ORD-1011\",\"customer\":7}]",
+          "text": "[{\"number\":\"ORD-1002\",\"customer\":2},{\"number\":\"ORD-1006\",\"customer\":2}]",
           "type": "text"
         }
       ],

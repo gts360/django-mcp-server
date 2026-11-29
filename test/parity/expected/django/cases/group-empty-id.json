@@ -1,0 +1,31 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "_id {} is one group of every row",
+    "id": "group-empty-id",
+    "pipeline": [
+      {
+        "$group": {
+          "_id": {},
+          "n": {
+            "$sum": 1
+          }
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 103,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"n\":14}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

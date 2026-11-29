@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: localField.replace('_id','') mangles billing_identity",
+    "covers": "localField with _id mid-word (billing_identity)",
     "id": "lookup-id-mangling",
     "pipeline": [
       {
@@ -31,11 +31,11 @@
     "result": {
       "content": [
         {
-          "text": "Error executing tool query_data_collections: Cannot resolve keyword 'billingentity' into field. Choices are: billing_identity, billing_identity_id, customer, customer_id, id, line_items, metadata, number, placed_at, status, total",
+          "text": "[{\"number\":\"ORD-1012\"}]",
           "type": "text"
         }
       ],
-      "isError": true
+      "isError": false
     }
   }
 }

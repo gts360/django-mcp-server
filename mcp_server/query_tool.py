@@ -7,8 +7,8 @@ from random import randint
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.core.exceptions import FieldError
-from django.db import models
+from django.core.exceptions import FieldDoesNotExist, FieldError
+from django.db import connections, models
 from django.db.models import Q, QuerySet, Count, Sum, Model
 from django.db.models import CharField, TextField
 from django.db.models import Avg, Max, Min
@@ -175,42 +175,33 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
         text_search_fields = [f.name for f in model._meta.get_fields() if
                               isinstance(f, (CharField, TextField)) and f.concrete and not f.is_relation]
 
-    lookup_alias_map = {}
+    fields = _Fields(model)
 
     # First pass: Apply lookups
     for stage in pipeline:
         if "$lookup" in stage:
-            lookup = stage["$lookup"]
-            _validate_lookup(model, lookup, allowed_models, lookup_alias_map)
-            as_field = lookup["as"]
-            local_field = _translate_field(lookup["localField"], lookup_alias_map)
-            foreign_field = lookup["foreignField"]
-            lookup_alias_map[as_field] = {
-                "prefix": local_field.replace("_id", ""),
-                "foreign_field": foreign_field
-            }
+            fields.add_lookup(stage["$lookup"], allowed_models)
 
-    # Second pass: Apply rest
-    projection_fields = None
+    # Second pass: Apply rest, in order. $skip/$limit only narrow a window, which is applied at the
+    # end, or before a later stage that has to filter, sort or group the rows inside it.
+    base_queryset = queryset
+    window = _Window()
     projection_mapping = None
-    skip_value = None
 
     for i, stage in enumerate(pipeline):
         if "$match" in stage:
+            queryset = window.narrow(queryset, base_queryset)
             match_stage = stage["$match"]
-            if "$text" in match_stage:
+            q = Q()
+            if isinstance(match_stage, dict) and "$text" in match_stage:
                 if not text_search_fields:
                     raise ValueError("$text used but full text search is not supported for this collection.")
-                search_value = match_stage["$text"].get("$search", "")
-                del match_stage["$text"]
-                q = _build_text_search_q(search_value, text_search_fields)
-                if match_stage:
-                    q &= _parse_match(match_stage, extended_operators, lookup_alias_map, text_search_fields)
-                queryset = queryset.filter(q)
-            else:
-                queryset = queryset.filter(_parse_match(stage["$match"], extended_operators, lookup_alias_map, text_search_fields=[]))
+                q = _build_text_search_q(match_stage["$text"].get("$search", ""), text_search_fields)
+                match_stage = {k: v for k, v in match_stage.items() if k != "$text"}
+            queryset = queryset.filter(q & _parse_match(match_stage, extended_operators, fields))
 
         elif "$search" in stage:
+            queryset = window.narrow(queryset, base_queryset)
             search = stage["$search"]
             if not text_search_fields:
                 raise ValueError("$search used but full text search is not supported for thsi collection.")
@@ -224,91 +215,30 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
             queryset = queryset.filter(q)
 
         elif "$sort" in stage:
+            queryset = window.narrow(queryset, base_queryset)
             order = []
             for field, direction in stage["$sort"].items():
-                order.append(field if direction == 1 else f"-{field}")
+                path = fields.resolve(field)
+                order.append(path if direction == 1 else f"-{path}")
             queryset = queryset.order_by(*order)
 
         elif "$skip" in stage:
-            skip_value = stage["$skip"]
+            window.skip(stage["$skip"])
 
         elif "$limit" in stage:
-            queryset = queryset[:stage["$limit"]]
+            window.limit(stage["$limit"])
 
         elif "$project" in stage:
             if any("$group" in s for s in pipeline[i+1:]):
                 raise ValueError("$project cannot appear when pipeline contains $group :"
                                  " please review pipeline syntax constriants.")
-            projection_fields, projection_mapping = _interpret_projection(stage["$project"], lookup_alias_map)
+            projection_mapping = _interpret_projection(stage["$project"], fields)
 
         elif "$group" in stage:
             if i != len(pipeline) - 1:
                 raise ValueError("$group must be the last stage in the pipeline.:"
                                  " please review pipeline syntax constriants.")
-
-            group = stage["$group"]
-            group_id = group["_id"]
-            annotations = {}
-
-            for key, agg in group.items():
-                if key == "_id":
-                    continue
-                if not isinstance(agg, dict) or len(agg) != 1:
-                    raise ValueError(f'Aggregation for key {key} can only be a JSON object of format '+'{"$<operator>": "<parameter>"}.')
-                op, arg = next(iter(agg.items()))
-                if op == "$sum":
-                    if arg == 1:
-                        annotations[key] = Count("id")
-                    elif isinstance(arg, str) and arg.startswith("$"):
-                        annotations[key] = Sum(_translate_field(arg[1:], lookup_alias_map))
-                    else:
-                        raise ValueError("$sum only supports 1 or field references.")
-                elif op == "$avg":
-                    if isinstance(arg, str) and arg.startswith("$"):
-                        annotations[key] = Avg(_translate_field(arg[1:], lookup_alias_map))
-                    else:
-                        raise ValueError("$avg requires a field reference.")
-                elif op == "$min":
-                    if isinstance(arg, str) and arg.startswith("$"):
-                        annotations[key] = Min(_translate_field(arg[1:], lookup_alias_map))
-                    else:
-                        raise ValueError("$min requires a field reference.")
-                elif op == "$max":
-                    if isinstance(arg, str) and arg.startswith("$"):
-                        annotations[key] = Max(_translate_field(arg[1:], lookup_alias_map))
-                    else:
-                        raise ValueError("$max requires a field reference.")
-
-                elif op == "$count":
-                    if arg == 1:
-                        annotations[key] = Count("id")
-                    elif isinstance(arg, str) and arg.startswith("$"):
-                        annotations[key] = Count(_translate_field(arg[1:], lookup_alias_map))
-                    else:
-                        raise ValueError("$count only supports value 1 or a field reference.")
-                else:
-                    raise ValueError(f"Unsupported aggregation operator: {op}")
-
-            if group_id is None:
-                return [queryset.aggregate(**annotations)]
-            elif isinstance(group_id, str) and group_id.startswith("$"):
-                group_field = _translate_field(group_id[1:], lookup_alias_map)
-                mapping = dict((k,k) for k in group.keys() if k != "_id")
-                mapping[group_id[1:]] = group_field
-
-                return _postprocess_projection(queryset.values(group_field).annotate(**annotations), mapping)
-            elif isinstance(group_id, dict):
-                mapping = dict((k,k) for k in group.keys() if k != "_id")
-                group_fields = set()
-                for key, formula in group_id.items():
-                    if not isinstance(formula, str) or not formula.startswith("$"):
-                        raise ValueError(f"_id in $group only supports null, string or one level object: value of {key} must be a string reference to field like $<field>.")
-                    group_field = _translate_field(formula[1:], lookup_alias_map)
-                    mapping["_id."+key] = group_field
-                    group_fields.add(group_field)
-                return _postprocess_projection(queryset.values(*group_fields).annotate(**annotations), mapping)
-            else:
-                raise ValueError("Unsupported _id value in $group. Only allowed : null a \"$field\" or a {\"key\":\"$field\",...} object.")
+            return _group(window.narrow(queryset, base_queryset), stage["$group"], fields)
 
         elif "$lookup" in stage:
             continue
@@ -316,33 +246,184 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
         else:
             raise ValueError(f"Unsupported stage {stage} : please review pipeline syntax constraints")
 
-    if skip_value is not None:
-        queryset = queryset[skip_value:]
+    if projection_mapping:
+        return _postprocess_projection(window.apply(queryset.values(*projection_mapping.values())),
+                                       projection_mapping)
 
-    if projection_fields:
-        queryset = queryset.values(*projection_fields)
-        return _postprocess_projection(queryset, projection_mapping)
-
-    return _postprocess_projection(queryset.values(), None)
+    return _postprocess_projection(window.apply(queryset.values()), None)
 
 
-def _interpret_projection(projection, lookup_map):
-    fields = []
+def _group(queryset, group, fields):
+    group_id = group["_id"]
+    annotations = {}
+
+    for key, agg in group.items():
+        if key == "_id":
+            continue
+        if not isinstance(agg, dict) or len(agg) != 1:
+            raise ValueError(f'Aggregation for key {key} can only be a JSON object of format '+'{"$<operator>": "<parameter>"}.')
+        op, arg = next(iter(agg.items()))
+        if op == "$sum":
+            if arg == 1:
+                annotations[key] = Count("*")
+            elif isinstance(arg, str) and arg.startswith("$"):
+                annotations[key] = Sum(fields.resolve(arg[1:]))
+            else:
+                raise ValueError("$sum only supports 1 or field references.")
+        elif op == "$avg":
+            if isinstance(arg, str) and arg.startswith("$"):
+                annotations[key] = Avg(fields.resolve(arg[1:]))
+            else:
+                raise ValueError("$avg requires a field reference.")
+        elif op == "$min":
+            if isinstance(arg, str) and arg.startswith("$"):
+                annotations[key] = Min(fields.resolve(arg[1:]))
+            else:
+                raise ValueError("$min requires a field reference.")
+        elif op == "$max":
+            if isinstance(arg, str) and arg.startswith("$"):
+                annotations[key] = Max(fields.resolve(arg[1:]))
+            else:
+                raise ValueError("$max requires a field reference.")
+
+        elif op == "$count":
+            if arg == 1:
+                annotations[key] = Count("*")
+            elif isinstance(arg, str) and arg.startswith("$"):
+                annotations[key] = Count(fields.resolve(arg[1:]))
+            else:
+                raise ValueError("$count only supports value 1 or a field reference.")
+        else:
+            raise ValueError(f"Unsupported aggregation operator: {op}")
+
+    mapping = dict((k, k) for k in group.keys() if k != "_id")
+    if group_id is None or group_id == {}:
+        # One group of every row: none at all when no row matches.
+        if annotations:
+            return [queryset.aggregate(**annotations)]
+        return [{}] if queryset.exists() else []
+    elif isinstance(group_id, str) and group_id.startswith("$"):
+        group_field = fields.resolve(group_id[1:])
+        mapping[group_id[1:]] = group_field
+        group_fields = [group_field]
+    elif isinstance(group_id, dict):
+        group_fields = []
+        for key, formula in group_id.items():
+            if not isinstance(formula, str) or not formula.startswith("$"):
+                raise ValueError(f"_id in $group only supports null, string or one level object: value of {key} must be a string reference to field like $<field>.")
+            group_field = fields.resolve(formula[1:])
+            mapping["_id."+key] = group_field
+            group_fields.append(group_field)
+    else:
+        raise ValueError("Unsupported _id value in $group. Only allowed : null a \"$field\" or a {\"key\":\"$field\",...} object.")
+
+    # Without an accumulator Django would not GROUP BY: a hidden count makes it, and is not output.
+    grouped = queryset.values(*group_fields).annotate(**(annotations or {"_mcp_rows": Count("*")}))
+    return _postprocess_projection(grouped, mapping)
+
+
+class _Window:
+    """The rows $skip and $limit select, in pipeline order (MongoDB semantics)."""
+
+    def __init__(self):
+        self.offset = 0
+        self.count = None
+
+    def skip(self, n):
+        _check_count("$skip", n)
+        self.offset += n
+        if self.count is not None:
+            self.count = max(self.count - n, 0)
+
+    def limit(self, n):
+        _check_count("$limit", n)
+        self.count = n if self.count is None else min(self.count, n)
+
+    def apply(self, queryset):
+        if not self.offset and self.count is None:
+            return queryset
+        return queryset[self.offset:None if self.count is None else self.offset + self.count]
+
+    def narrow(self, queryset, base_queryset):
+        """Turn a pending window into a filter, so the rows inside it can still be filtered, sorted or grouped."""
+        if not self.offset and self.count is None:
+            return queryset
+        rows = self.apply(queryset).values("pk")
+        if connections[queryset.db].vendor == "mysql":
+            rows = list(rows.values_list("pk", flat=True))  # MySQL rejects LIMIT inside an IN subquery
+        narrowed = base_queryset.filter(pk__in=rows)
+        if queryset.query.order_by:
+            narrowed = narrowed.order_by(*queryset.query.order_by)
+        self.offset, self.count = 0, None
+        return narrowed
+
+
+def _check_count(stage, n):
+    if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+        raise ValueError(f"{stage} must be a non-negative integer, got {n!r}")
+
+
+class _Source:
+    """The fields of the base collection, or of one $lookup alias, as queryset paths."""
+
+    def __init__(self, model, prefix=""):
+        self.model = model
+        self.prefix = prefix
+
+    def path(self, name):
+        return self.prefix + ("pk" if name == "_id" else name)
+
+
+class _Fields:
+    """Resolves pipeline field references ("field", "alias.field", "_id") to queryset paths."""
+
+    def __init__(self, model):
+        self.base = _Source(model)
+        self.aliases = {}
+
+    def split(self, ref):
+        if "." not in ref:
+            return self.base, ref
+        alias, name = ref.split(".", 1)
+        if alias not in self.aliases:
+            raise ValueError(f"Unknown lookup alias '{alias}', ensure it appears in the 'as' field of a previous $lookup")
+        return self.aliases[alias], name
+
+    def resolve(self, ref):
+        source, name = self.split(ref)
+        return source.path(name)
+
+    def add_lookup(self, lookup, allowed_models):
+        from_model_name = lookup["from"]
+        if allowed_models is not None and from_model_name.lower() not in allowed_models:
+            raise ValueError(f"Invalid lookup from collection '{from_model_name}'  : please reveiw schemas.")
+
+        source, name = self.split(lookup["localField"])
+        try:
+            local_field = source.model._meta.get_field(name)
+        except FieldDoesNotExist:
+            raise ValueError(f"Invalid localField '{lookup['localField']}' : please review supported pipeline syntax and  schemas for {source.model._meta.model_name}.'.")
+
+        if not local_field.is_relation or not local_field.many_to_one:
+            raise ValueError(f"Invalid localField '{lookup['localField']}' : is not a reference, please review supported pipeline syntax and  schemas for {source.model._meta.model_name}.")
+
+        related_model = local_field.related_model
+        foreign_field_name = lookup["foreignField"]
+        if foreign_field_name != related_model._meta.pk.name and foreign_field_name != "_id" and foreign_field_name != "pk":
+            raise ValueError(f"Invalid foreignField '{lookup['foreignField']}': please review supported pipeline syntax and  schemas for {source.model._meta.model_name}.")
+
+        # The relation by its name, also when localField gives its column (customer_id).
+        self.aliases[lookup["as"]] = _Source(related_model, source.path(local_field.name) + "__")
+
+
+def _interpret_projection(projection, fields):
     mapping = {}
     for output_field, spec in projection.items():
         if isinstance(spec, str) and spec.startswith("$"):
-            path = spec[1:]
-            if path == "_id":
-                path = "pk"
-            internal_field = _translate_field(path, lookup_map)
-            fields.append(internal_field)
-            mapping[output_field] = internal_field
+            mapping[output_field] = fields.resolve(spec[1:])
         elif spec:
-            path = output_field if output_field != "_id" else "pk"
-            internal_field = _translate_field(path, lookup_map)
-            fields.append(internal_field)
-            mapping[output_field] = internal_field
-    return fields, mapping
+            mapping[output_field] = fields.resolve(output_field)
+    return mapping
 
 
 def _postprocess_projection(queryset, projection_mapping):
@@ -364,63 +445,26 @@ def _assign_nested_value(target, path_parts, value):
     target[path_parts[-1]] = value
 
 
-def _restore_field_path(field, lookup_map):
-    for alias, info in lookup_map.items():
-        prefix = info['prefix']
-        if field.startswith(prefix + "__"):
-            return alias + "." + field[len(prefix + "__"):].replace("__", ".")
-    return field.replace("__", ".")
+def _parse_match(match, extended_operators, fields):
+    if not isinstance(match, dict):
+        raise ValueError(f"$match conditions must be JSON objects, got {match!r}")
 
-
-def _validate_lookup(model, lookup, allowed_models, lookup_map):
-    from_model_name = lookup["from"]
-    if allowed_models is not None and from_model_name.lower() not in allowed_models:
-        raise ValueError(f"Invalid lookup from collection '{from_model_name}'  : please reveiw schemas.")
-
-    local_field_name = _translate_field(lookup["localField"], lookup_map)
-    foreign_field_name = lookup["foreignField"]
-
-    base_model, field_name = _resolve_model_from_path(model, local_field_name, lookup_map)
-
-    try:
-        local_field = base_model._meta.get_field(field_name)
-    except Exception:
-        raise ValueError(f"Invalid localField '{lookup['localField']}' : please review supported pipeline syntax and  schemas for {base_model._meta.model_name}.'.")
-
-    if not local_field.is_relation or not local_field.many_to_one:
-        raise ValueError(f"Invalid localField '{lookup['localField']}' : is not a reference, please review supported pipeline syntax and  schemas for {base_model._meta.model_name}.")
-
-    related_model = local_field.related_model
-    if foreign_field_name != related_model._meta.pk.name and foreign_field_name != "_id" and foreign_field_name != "pk":
-        raise ValueError(f"Invalid foreignField '{lookup['foreignField']}': please review supported pipeline syntax and  schemas for {base_model._meta.model_name}.")
-
-
-def _resolve_model_from_path(model, field_path, lookup_map):
-    parts = field_path.split("__")
-    current_model = model
-    for part in parts[:-1]:
-        try:
-            field = current_model._meta.get_field(part)
-            if field.is_relation:
-                current_model = field.related_model
-            else:
-                break
-        except Exception:
-            raise ValueError(f"Invalid field path '{field_path}' at '{part}' in model '{current_model.__name__}'.")
-    return current_model, parts[-1]
-
-
-def _parse_match(match, extended_operators, lookup_map, text_search_fields=None):
-    if "$and" in match:
-        return Q(*[_parse_match(cond, extended_operators, lookup_map) for cond in match["$and"]])
-    if "$or" in match:
-        return Q(*[_parse_match(cond, extended_operators, lookup_map) for cond in match["$or"]], _connector=Q.OR)
-    if "$nor" in match:
-        return ~Q(*[_parse_match(cond, extended_operators, lookup_map) for cond in match["$nor"]], _connector=Q.OR)
-
+    # Every key of the object must hold, logical operators included (MongoDB semantics).
     q = Q()
     for field, condition in match.items():
-        field = _translate_field(field, lookup_map)
+        if field in ("$and", "$or", "$nor"):
+            if not isinstance(condition, list):
+                raise ValueError(f"{field} takes a list of conditions")
+            branches = [_parse_match(cond, extended_operators, fields) for cond in condition]
+            if field == "$and":
+                q &= Q(*branches)
+            elif field == "$or":
+                q &= Q(*branches, _connector=Q.OR)
+            else:
+                q &= ~Q(*branches, _connector=Q.OR)
+            continue
+
+        field = fields.resolve(field)
 
         if isinstance(condition, dict):
             for op, value in condition.items():
@@ -452,18 +496,6 @@ def _parse_match(match, extended_operators, lookup_map, text_search_fields=None)
         else:
             q &= Q(**{field: condition})
     return q
-
-
-def _translate_field(field, lookup_map):
-    if field == "_id":
-        return "pk"
-    if "." in field:
-        alias, rest = field.split(".", 1)
-        if alias in lookup_map:
-            return f"{lookup_map[alias]['prefix']}__{rest}"
-        else:
-            raise ValueError(f"Unknown lookup alias '{alias}', ensure it appears in the 'as' field of a previous $lookup")
-    return field
 
 
 def _build_text_search_q(search_value, fields):
