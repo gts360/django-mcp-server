@@ -353,3 +353,65 @@ class JSONQueryTest(TestCase):
         self.assertEqual(3, row["min_count"])
         self.assertEqual(2, row["count"] )
         self.assertEqual(4, row["average"])
+
+class _Collection:
+    """Stands in for a ModelQueryToolset instance: a model, its published fields and its rows."""
+
+    def __init__(self, model, queryset=None, exclude=()):
+        self.model = model
+        self.queryset = queryset
+        self.exclude = exclude
+
+    def get_query_fields(self):
+        fields = {}
+        for f in self.model._meta.concrete_fields:
+            if f.name not in self.exclude:
+                fields[f.name] = fields[f.attname] = f
+        return fields
+
+    def get_queryset(self):
+        return self.queryset if self.queryset is not None else self.model.objects.all()
+
+
+class PublishedCollectionsTest(TestCase):
+    """apply_json_mango_query given the server's collections: published fields and scopes hold."""
+
+    setUp = JSONQueryTest.setUp
+
+    def query(self, pipeline, **collections):
+        cols = {"bird": _Collection(Bird), "location": _Collection(Location), "city": _Collection(City)}
+        cols.update(collections)
+        return list(query_tool.apply_json_mango_query(cols["bird"].get_queryset(), pipeline, collections=cols))
+
+    LOOKUPS = [
+        {"$lookup": {"from": "location", "localField": "location", "foreignField": "_id", "as": "loc"}},
+        {"$lookup": {"from": "city", "localField": "loc.city", "foreignField": "_id", "as": "city"}},
+    ]
+
+    def test_lookup_through_scoped_collection(self):
+        # Forest is outside the location scope: its birds stay, their location and city read as null.
+        rows = self.query(self.LOOKUPS + [{"$sort": {"id": 1}}, {"$project": {"species": 1, "loc": "$loc.name", "country": "$city.country"}}],
+                          location=_Collection(Location, Location.objects.exclude(name="Forest")))
+        self.assertEqual(len(rows), Bird.objects.count())
+        by_species = {r["species"]: r for r in rows}
+        self.assertEqual(by_species["Eagle"], {"species": "Eagle", "loc": None, "country": None})
+        self.assertEqual(by_species["Sparrow"], {"species": "Sparrow", "loc": "Park", "country": "USA"})
+
+    def test_lookup_through_sliced_scope(self):
+        rows = self.query(self.LOOKUPS[:1] + [{"$match": {"loc.name": {"$ne": None}}}, {"$project": {"loc": "$loc.name"}}],
+                          location=_Collection(Location, Location.objects.order_by("id")[:1]))
+        self.assertEqual({r["loc"] for r in rows}, {"Park"})
+
+    def test_unpublished_field_is_refused(self):
+        bird = _Collection(Bird, exclude=("count",))
+        for pipeline in ([{"$match": {"count": 5}}], [{"$sort": {"count": 1}}], [{"$project": {"count": 1}}],
+                         [{"$match": {"location__name": "Park"}}]):
+            with self.assertRaisesRegex(ValueError, "Cannot resolve keyword"):
+                self.query(pipeline, bird=bird)
+        self.assertNotIn("count", self.query([{"$limit": 1}], bird=bird)[0])
+
+    def test_sort_before_group(self):
+        rows = self.query([{"$sort": {"count": -1}}, {"$limit": 4}, {"$group": {"_id": "$location", "n": {"$sum": 1}}}])
+        # A $sort before $group must not split the groups by the sorted column.
+        self.assertEqual(sum(r["n"] for r in rows), 4)
+        self.assertEqual(len(rows), len({r["location"] for r in rows}))

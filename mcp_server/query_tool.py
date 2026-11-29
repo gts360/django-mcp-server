@@ -7,7 +7,7 @@ from random import randint
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
-from django.core.exceptions import FieldDoesNotExist, FieldError
+from django.core.exceptions import FieldDoesNotExist, FieldError, ValidationError
 from django.db import connections, models
 from django.db.models import Q, QuerySet, Count, Sum, Model, OuterRef, Subquery
 from django.db.models import CharField, TextField
@@ -329,7 +329,8 @@ def _group(queryset, group, fields):
         raise ValueError("Unsupported _id value in $group. Only allowed : null a \"$field\" or a {\"key\":\"$field\",...} object.")
 
     # Without an accumulator Django would not GROUP BY: a hidden count makes it, and is not output.
-    grouped = queryset.values(*group_fields).annotate(**(annotations or {"_mcp_rows": Count("*")}))
+    # An earlier $sort is dropped: Django would add its columns to the GROUP BY.
+    grouped = queryset.order_by().values(*group_fields).annotate(**(annotations or {"_mcp_rows": Count("*")}))
     return _postprocess_projection(grouped, mapping)
 
 
@@ -646,10 +647,12 @@ class ModelQueryToolset(metaclass=ModelQueryToolsetMeta):
         elif cls.fields is None:
             cls._effective_text_search_fields = set(f.name for f in cls.model._meta.get_fields() if
                                                     isinstance(f, (
-                                                    CharField, TextField)) and f.concrete and not f.is_relation)
+                                                    CharField, TextField)) and f.concrete and not f.is_relation
+                                                    and f.name not in (cls.exclude_fields or []))
         else:
             cls._effective_text_search_fields = set(f.name for f in cls.model._meta.get_fields() if f.name in cls.fields and
-                                                    isinstance(f, (CharField, TextField)) and f.concrete and not f.is_relation)
+                                                    isinstance(f, (CharField, TextField)) and f.concrete and not f.is_relation
+                                                    and f.name not in (cls.exclude_fields or []))
         if not cls._effective_text_search_fields:
             logger.debug(f"Full text search disabled for {cls.model}: no search fields resolved")
         else:
@@ -732,7 +735,7 @@ class _QueryExecutor:
                                                allowed_models=instance.get_published_models(),
                                                extended_operators=instance.extra_filters,
                                                collections=collections))
-        except (ValueError, FieldError) as exp:
+        except (ValueError, FieldError, ValidationError) as exp:
             # mcp 2.x shows the client the text of ToolError only: these explain what is wrong with the pipeline.
             raise ToolError(str(exp)) from exp
 
