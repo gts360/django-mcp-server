@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Start the reference app on a scratch DB, run the golden check and the SDK smoke test, stop it.
+#   test/parity/bin/check [port]   (default 8765; PYTHON=… picks the interpreter)
+set -euo pipefail
+PARITY="$(cd "$(dirname "$0")/.." && pwd)"
+PY="${PYTHON:-python3}"
+PORT="${1:-8765}"
+URL="http://127.0.0.1:$PORT"
+export PARITY_DJANGO_DB="${PARITY_DJANGO_DB:-$(mktemp -d)/parity.sqlite3}"
+PYTHON="$PY" "$PARITY/bin/django-server" "$PORT" >"$PARITY_DJANGO_DB.log" 2>&1 &
+SERVER=$!
+trap 'kill $SERVER 2>/dev/null' EXIT
+for _ in $(seq 60); do curl -s -o /dev/null "$URL/mcp" && break; sleep 0.5; done
+"$PY" "$PARITY/client/mcp_parity.py" check --base-url "$URL"
+"$PY" "$PARITY/client/sdk_smoke.py" --base-url "$URL"
