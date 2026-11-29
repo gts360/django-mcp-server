@@ -1,0 +1,32 @@
+{
+  "case": {
+    "collection": "customer",
+    "covers": "a $project that leaves no fields → error",
+    "id": "project-drops-everything",
+    "pipeline": [
+      {
+        "$project": {
+          "active": 0,
+          "country": 0,
+          "id": 0,
+          "name": 0,
+          "signed_up_on": 0
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 110,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Error executing tool query_data_collections: $project leaves no fields to return.",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  }
+}

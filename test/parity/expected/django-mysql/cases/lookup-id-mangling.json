@@ -1,0 +1,41 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "localField with _id mid-word (billing_identity)",
+    "id": "lookup-id-mangling",
+    "pipeline": [
+      {
+        "$lookup": {
+          "as": "b",
+          "foreignField": "_id",
+          "from": "customer",
+          "localField": "billing_identity"
+        }
+      },
+      {
+        "$match": {
+          "b.country": "NL"
+        }
+      },
+      {
+        "$project": {
+          "number": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 73,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

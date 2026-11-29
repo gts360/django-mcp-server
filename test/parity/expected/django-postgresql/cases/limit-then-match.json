@@ -1,0 +1,41 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "$match after $limit filters the rows inside the window",
+    "id": "limit-then-match",
+    "pipeline": [
+      {
+        "$sort": {
+          "id": 1
+        }
+      },
+      {
+        "$limit": 5
+      },
+      {
+        "$match": {
+          "status": "cancelled"
+        }
+      },
+      {
+        "$project": {
+          "id": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 100,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"id\":1},{\"id\":5}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

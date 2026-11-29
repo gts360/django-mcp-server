@@ -1,0 +1,36 @@
+{
+  "case": {
+    "collection": "customer",
+    "covers": "{\"_id\": 0} alone drops the primary key",
+    "id": "project-id-zero",
+    "pipeline": [
+      {
+        "$sort": {
+          "id": 1
+        }
+      },
+      {
+        "$limit": 2
+      },
+      {
+        "$project": {
+          "_id": 0
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 109,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"name\":\"Anna de Vries\",\"country\":\"NL\",\"active\":true,\"signed_up_on\":\"2023-02-21\"},{\"name\":\"Bram Peeters\",\"country\":\"BE\",\"active\":true,\"signed_up_on\":\"2023-03-30\"}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

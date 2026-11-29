@@ -97,6 +97,12 @@ class CityTool(ModelQueryToolset):
 
 ```
 
+A collection publishes only what its `fields` and `exclude_fields` allow: query results, `$match`,
+`$sort`, `$group` and `$lookup` aliases cannot reach other columns, nor references to models that
+no collection of the same server publishes. The primary key can always be queried. `get_queryset()`
+bounds the collection's rows, also when another collection joins it through `$lookup`: a reference
+to a row outside it reads as null.
+
 Or create a sub class of `MCPToolset` to publish generic methods (private _ methods are not published) 
 
 Example:
@@ -143,16 +149,15 @@ authorization through : DJANGO_MCP_AUTHENTICATION_CLASSES
 You can test it with the python mcp SDK :
 
 ```python
-from mcp.client.streamable_http import streamablehttp_client
+from mcp.client.streamable_http import streamable_http_client
 from mcp import ClientSession
 
 
 async def main():
     # Connect to a streamable HTTP server
-    async with streamablehttp_client("http://localhost:8000/mcp") as (
+    async with streamable_http_client("http://localhost:8000/mcp") as (
         read_stream,
         write_stream,
-        _,
     ):
         # Create a session using the client streams
         async with ClientSession(read_stream, write_stream) as session:
@@ -278,7 +283,7 @@ class MyTools(MCPToolset):
 
 ### Use low level mcp server annotation
 
-You can import the DjangoMCP server instance and use FastMCP annotations to declare
+You can import the DjangoMCP server instance and use MCPServer annotations to declare
 mcp tools and resources :
 
 ```python

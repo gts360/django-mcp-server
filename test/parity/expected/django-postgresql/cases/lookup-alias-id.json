@@ -1,0 +1,45 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "alias._id is the joined primary key",
+    "id": "lookup-alias-id",
+    "pipeline": [
+      {
+        "$lookup": {
+          "as": "c",
+          "foreignField": "_id",
+          "from": "customer",
+          "localField": "customer"
+        }
+      },
+      {
+        "$sort": {
+          "id": 1
+        }
+      },
+      {
+        "$limit": 2
+      },
+      {
+        "$project": {
+          "cid": "$c._id",
+          "number": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 99,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"number\":\"ORD-1001\",\"cid\":2},{\"number\":\"ORD-1002\",\"cid\":2}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

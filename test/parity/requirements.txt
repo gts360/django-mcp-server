@@ -1,0 +1,4 @@
+# Reference app + parity client. Install from the repo root:
+#   python -m venv .venv && .venv/bin/pip install -r test/parity/requirements.txt
+-e ../..
+djangorestframework-csv==3.0.2

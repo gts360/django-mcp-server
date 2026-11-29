@@ -1,0 +1,28 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "empty result → []",
+    "id": "empty-result",
+    "pipeline": [
+      {
+        "$match": {
+          "status": "nope"
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 59,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

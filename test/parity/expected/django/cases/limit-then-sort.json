@@ -1,0 +1,41 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "$sort after $limit reorders the rows inside the window",
+    "id": "limit-then-sort",
+    "pipeline": [
+      {
+        "$sort": {
+          "id": 1
+        }
+      },
+      {
+        "$limit": 3
+      },
+      {
+        "$sort": {
+          "id": -1
+        }
+      },
+      {
+        "$project": {
+          "id": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 101,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"id\":3},{\"id\":2},{\"id\":1}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}
