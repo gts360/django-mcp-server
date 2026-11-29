@@ -14,7 +14,9 @@ from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import QuerySet
 from django.http import HttpResponse, HttpRequest
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from rest_framework.exceptions import APIException
 from rest_framework.mixins import CreateModelMixin, UpdateModelMixin, DestroyModelMixin, ListModelMixin
 from rest_framework.serializers import Serializer
 from rest_framework.test import APIRequestFactory
@@ -536,6 +538,9 @@ class _DRFCreateAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 
@@ -571,6 +576,9 @@ class _DRFListAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 
@@ -606,6 +614,9 @@ class _DRFUpdateAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request, **{(self.view_class.lookup_url_kwarg or self.view_class.lookup_field): id}).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 
@@ -640,6 +651,9 @@ class _DRFDeleteAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request, **{(self.view_class.lookup_url_kwarg or self.view_class.lookup_field): id}).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 

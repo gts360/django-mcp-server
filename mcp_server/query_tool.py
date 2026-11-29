@@ -7,11 +7,13 @@ from random import randint
 
 from asgiref.sync import sync_to_async
 from django.conf import settings
+from django.core.exceptions import FieldError
 from django.db import models
 from django.db.models import Q, QuerySet, Count, Sum, Model
 from django.db.models import CharField, TextField
 from django.db.models import Avg, Max, Min
 from django.utils.module_loading import import_string
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import EmbeddedResource, TextResourceContents, BlobResourceContents, TextContent
 from rest_framework.renderers import BaseRenderer
 
@@ -582,14 +584,18 @@ class _QueryExecutor:
     def query(self, collection : str, search_pipeline: list[dict] = []):
         mql_model = self.query_tool_models.get(collection.lower())
         if not mql_model:
-            raise ValueError(f"No such collection, available collections: {', '.join(self.query_tool_models.keys())}")
+            raise ToolError(f"No such collection, available collections: {', '.join(self.query_tool_models.keys())}")
         instance = mql_model(self.context, self.request)
         qs = instance.get_queryset()
 
-        ret = list(apply_json_mango_query(qs, search_pipeline,
-                                           text_search_fields=instance.get_text_search_fields(),
-                                           allowed_models=instance.get_published_models(),
-                                           extended_operators=instance.extra_filters))
+        try:
+            ret = list(apply_json_mango_query(qs, search_pipeline,
+                                               text_search_fields=instance.get_text_search_fields(),
+                                               allowed_models=instance.get_published_models(),
+                                               extended_operators=instance.extra_filters))
+        except (ValueError, FieldError) as exp:
+            # mcp 2.x shows the client the text of ToolError only: these explain what is wrong with the pipeline.
+            raise ToolError(str(exp)) from exp
 
         if not ret:
             if instance.output_as_resource:

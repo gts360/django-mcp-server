@@ -3,6 +3,7 @@
     "collection": "product",
     "covers": "quirk: $sum 1 is Count('id') → fails on a model whose PK isn't id",
     "id": "group-sum-1-non-id-pk",
+    "parity_deviation": "PLAN §1B: ror-mcp-server counts with COUNT(*) in both modes, so this succeeds",
     "pipeline": [
       {
         "$group": {
