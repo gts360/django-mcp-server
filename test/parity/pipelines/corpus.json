@@ -39,7 +39,7 @@
     {"id": "search-path-invalid", "server": "default", "collection": "product", "covers": "$search path outside search_fields → error", "pipeline": [{"$search": {"text": {"query": "LAP", "path": "sku"}}}]},
     {"id": "sort-asc", "server": "default", "collection": "product", "covers": "$sort 1", "pipeline": [{"$sort": {"price": 1}}, {"$project": {"sku": 1, "price": 1}}]},
     {"id": "sort-desc", "server": "default", "collection": "product", "covers": "$sort -1", "pipeline": [{"$sort": {"price": -1}}, {"$project": {"sku": 1, "price": 1}}]},
-    {"id": "sort-zero-is-desc", "server": "default", "collection": "product", "covers": "quirk: any direction other than 1 sorts descending", "pipeline": [{"$sort": {"price": 0}}, {"$project": {"sku": 1, "price": 1}}]},
+    {"id": "sort-zero-is-desc", "server": "default", "collection": "product", "covers": "$sort direction other than 1 / -1 → error", "pipeline": [{"$sort": {"price": 0}}, {"$project": {"sku": 1, "price": 1}}]},
     {"id": "sort-multi", "server": "default", "collection": "order", "covers": "multi-key sort", "pipeline": [{"$sort": {"status": 1, "total": -1}}, {"$project": {"number": 1, "status": 1, "total": 1}}]},
     {"id": "sort-on-alias", "server": "default", "collection": "order", "covers": "$sort on a lookup alias field", "pipeline": [{"$lookup": {"from": "customer", "localField": "customer", "foreignField": "_id", "as": "c"}}, {"$sort": {"c.name": 1}}, {"$project": {"number": 1}}]},
     {"id": "limit", "server": "default", "collection": "order", "covers": "$limit", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 3}, {"$project": {"id": 1}}]},
@@ -49,15 +49,15 @@
     {"id": "project-include", "server": "default", "collection": "customer", "covers": "$project inclusion", "pipeline": [{"$sort": {"id": 1}}, {"$project": {"id": 1, "name": 1, "country": 1}}]},
     {"id": "project-underscore-id", "server": "default", "collection": "order", "covers": "$project _id → pk", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 2}, {"$project": {"_id": 1, "number": 1}}]},
     {"id": "project-rename", "server": "default", "collection": "order", "covers": "$project with a $field string", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 2}, {"$project": {"order_no": "$number", "key": "$_id"}}]},
-    {"id": "project-zero-ignored", "server": "default", "collection": "order", "covers": "quirk: 0 is not an exclusion, the key is just skipped", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 2}, {"$project": {"number": 1, "status": 0}}]},
-    {"id": "project-only-zero", "server": "default", "collection": "order", "covers": "quirk: exclusion-only $project → all columns", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 1}, {"$project": {"status": 0}}]},
+    {"id": "project-zero-ignored", "server": "default", "collection": "order", "covers": "$project mixing inclusion and exclusion → error", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 2}, {"$project": {"number": 1, "status": 0}}]},
+    {"id": "project-only-zero", "server": "default", "collection": "order", "covers": "exclusion-only $project drops those fields from the default row", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 1}, {"$project": {"status": 0}}]},
     {"id": "project-nested", "server": "default", "collection": "order", "covers": "dotted output keys → nested objects", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 2}, {"$project": {"number": 1, "info.status": "$status", "info.total": "$total"}}]},
     {"id": "project-json-decimal-datetime", "server": "default", "collection": "order", "covers": "$project of an excluded field (metadata) → error", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 3}, {"$project": {"number": 1, "total": 1, "placed_at": 1, "metadata": 1}}]},
     {"id": "no-project-all-columns", "server": "default", "collection": "customer", "covers": "no $project → the published fields; get_queryset scope applies", "pipeline": [{"$sort": {"id": 1}}]},
     {"id": "no-project-excluded-field", "server": "default", "collection": "order", "covers": "no $project → exclude_fields (metadata) left out; FKs as <name>_id", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 2}]},
     {"id": "no-project-non-id-pk", "server": "default", "collection": "product", "covers": "string PK, JSON column, decimal", "pipeline": [{"$sort": {"sku": 1}}, {"$limit": 3}]},
     {"id": "empty-pipeline", "server": "default", "collection": "category", "covers": "no stages → whole collection", "pipeline": []},
-    {"id": "empty-result", "server": "default", "collection": "order", "covers": "quirk: empty result returns [] unrendered (no content)", "pipeline": [{"$match": {"status": "nope"}}]},
+    {"id": "empty-result", "server": "default", "collection": "order", "covers": "empty result → []", "pipeline": [{"$match": {"status": "nope"}}]},
     {"id": "collection-case", "server": "default", "collection": "Order", "covers": "collection name is case-insensitive", "pipeline": [{"$match": {"_id": 1}}, {"$project": {"number": 1}}]},
     {"id": "unknown-collection", "server": "default", "collection": "invoice", "covers": "unknown collection → error listing collections", "pipeline": []},
     {"id": "unsupported-stage", "server": "default", "collection": "order", "covers": "unsupported stage → error", "pipeline": [{"$unwind": "$items"}]},
@@ -119,6 +119,8 @@
     {"id": "match-and-siblings", "server": "default", "collection": "order", "covers": "keys next to $and/$nor are ANDed", "pipeline": [{"$match": {"$and": [{"total": {"$gt": 100}}], "$nor": [{"status": "cancelled"}], "customer": 2}}, {"$sort": {"id": 1}}, {"$project": {"number": 1}}]},
     {"id": "project-json-decimal", "server": "default", "collection": "product", "covers": "JSON and decimal rendering", "pipeline": [{"$sort": {"sku": 1}}, {"$limit": 3}, {"$project": {"sku": 1, "price": 1, "specs": 1}}]},
     {"id": "match-field-traversal", "server": "default", "collection": "order", "covers": "a __ path past the published fields (customer__email) → error", "pipeline": [{"$match": {"customer__email": "anna1@example.com"}}, {"$project": {"number": 1}}]},
-    {"id": "match-lookup-suffix", "server": "default", "collection": "customer", "covers": "a Django lookup in the field name (name__icontains) is not an extra_filters bypass → error", "pipeline": [{"$match": {"name__icontains": "anna"}}, {"$project": {"name": 1}}]}
+    {"id": "match-lookup-suffix", "server": "default", "collection": "customer", "covers": "a Django lookup in the field name (name__icontains) is not an extra_filters bypass → error", "pipeline": [{"$match": {"name__icontains": "anna"}}, {"$project": {"name": 1}}]},
+    {"id": "project-id-zero", "server": "default", "collection": "customer", "covers": "{\"_id\": 0} alone drops the primary key", "pipeline": [{"$sort": {"id": 1}}, {"$limit": 2}, {"$project": {"_id": 0}}]},
+    {"id": "project-drops-everything", "server": "default", "collection": "customer", "covers": "a $project that leaves no fields → error", "pipeline": [{"$project": {"id": 0, "name": 0, "country": 0, "active": 0, "signed_up_on": 0}}]}
   ]
 }

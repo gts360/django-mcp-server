@@ -224,6 +224,8 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
             queryset = window.narrow(queryset, base_queryset)
             order = []
             for field, direction in stage["$sort"].items():
+                if direction not in (1, -1) or isinstance(direction, bool):
+                    raise ValueError(f"$sort direction for '{field}' must be 1 (ascending) or -1 (descending), got {direction!r}")
                 path = fields.resolve(field)
                 order.append(path if direction == 1 else f"-{path}")
             queryset = queryset.order_by(*order)
@@ -252,7 +254,7 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
         else:
             raise ValueError(f"Unsupported stage {stage} : please review pipeline syntax constraints")
 
-    if projection_mapping:
+    if projection_mapping is not None:
         return _postprocess_projection(window.apply(queryset.values(*projection_mapping.values())),
                                        projection_mapping)
 
@@ -481,12 +483,33 @@ class _Fields:
 
 
 def _interpret_projection(projection, fields):
+    """{output key: path}. Either fields to keep, or (0/false) fields to drop from the default row;
+    "_id": 0 drops the primary key in both forms."""
     mapping = {}
+    dropped = []
     for output_field, spec in projection.items():
         if isinstance(spec, str) and spec.startswith("$"):
             mapping[output_field] = fields.resolve(spec[1:])
         elif spec:
             mapping[output_field] = fields.resolve(output_field)
+        else:
+            dropped.append(output_field)
+
+    if mapping and set(dropped) - {"_id"}:
+        raise ValueError("$project cannot mix inclusion and exclusion (except for _id): "
+                         "list the fields to keep, or only the fields to drop")
+    if not mapping:
+        model = fields.base.model
+        columns = set()
+        for name in dropped:
+            fields.base.check(name)
+            try:
+                columns.add(model._meta.pk.attname if name in ("_id", "pk") else model._meta.get_field(name).attname)
+            except FieldDoesNotExist:
+                raise ValueError(f"$project: cannot drop '{name}', it is not a field of this collection.")
+        mapping = {key: path for key, path in fields.default_output() if path not in columns}
+    if not mapping:
+        raise ValueError("$project leaves no fields to return.")
     return mapping
 
 
@@ -713,11 +736,8 @@ class _QueryExecutor:
             # mcp 2.x shows the client the text of ToolError only: these explain what is wrong with the pipeline.
             raise ToolError(str(exp)) from exp
 
-        if not ret:
-            if instance.output_as_resource:
-                return ["No results found"]
-            else:
-                return ret
+        if not ret and instance.output_as_resource:
+            return ["No results found"]
 
         renderer = _output_formats.get(instance.output_format)
 

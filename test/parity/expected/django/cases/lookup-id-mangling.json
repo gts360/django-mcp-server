@@ -29,7 +29,12 @@
     "id": 73,
     "jsonrpc": "2.0",
     "result": {
-      "content": [],
+      "content": [
+        {
+          "text": "[]",
+          "type": "text"
+        }
+      ],
       "isError": false
     }
   }
