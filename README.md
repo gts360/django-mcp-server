@@ -26,7 +26,7 @@ Licensed under the **MIT License**.
 > [!IMPORTANT]
 > **This is a fork** of [gts360/django-mcp-server](https://github.com/gts360/django-mcp-server).
 > It runs on mcp 2.x, fixes bugs in the query tool (several of which exposed data a collection doesn't publish),
-> and adds features. See [Differences from upstream](#differences-from-upstream).
+> and adds skills. See [Differences from upstream](#differences-from-upstream).
 
 ## Differences from upstream
 
@@ -85,6 +85,11 @@ Compared with upstream at `0599c7d` (v0.5.6 + 16 commits).
 
 - `$project` supports exclusion: `{"status": 0}` drops fields, `{"_id": 0}` the primary key.
 - An empty result returns `[]` instead of no content.
+
+### New features
+
+- **Skills:** `DjangoMCP(skills=<dir>)` publishes `SKILL.md` playbooks through the MCP Skills extension
+  (`io.modelcontextprotocol/skills`), ported from ror-mcp-server. See [Skills](#skills).
 
 ### Testing
 
