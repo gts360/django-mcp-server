@@ -1,0 +1,33 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "a __ path past the published fields (customer__email) → error",
+    "id": "match-field-traversal",
+    "pipeline": [
+      {
+        "$match": {
+          "customer__email": "anna1@example.com"
+        }
+      },
+      {
+        "$project": {
+          "number": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 107,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Error executing tool query_data_collections: Cannot resolve keyword 'customer__email' into field. Choices are: billing_identity, billing_identity_id, customer, customer_id, id, number, placed_at, status, total",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  }
+}

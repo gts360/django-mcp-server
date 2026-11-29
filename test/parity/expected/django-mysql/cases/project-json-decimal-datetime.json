@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "JSON, decimal and datetime rendering",
+    "covers": "$project of an excluded field (metadata) → error",
     "id": "project-json-decimal-datetime",
     "pipeline": [
       {
@@ -29,11 +29,11 @@
     "result": {
       "content": [
         {
-          "text": "[{\"number\":\"ORD-1001\",\"total\":499.9,\"placed_at\":\"2024-11-26T12:23:00Z\",\"metadata\":{\"coupon\":null,\"channel\":\"web\"}},{\"number\":\"ORD-1002\",\"total\":2386.9,\"placed_at\":\"2024-12-19T17:53:00Z\",\"metadata\":null},{\"number\":\"ORD-1003\",\"total\":6549.0,\"placed_at\":\"2025-01-11T22:10:00Z\",\"metadata\":{\"coupon\":null,\"channel\":\"web\"}}]",
+          "text": "Error executing tool query_data_collections: Cannot resolve keyword 'metadata' into field. Choices are: billing_identity, billing_identity_id, customer, customer_id, id, number, placed_at, status, total",
           "type": "text"
         }
       ],
-      "isError": false
+      "isError": true
     }
   }
 }

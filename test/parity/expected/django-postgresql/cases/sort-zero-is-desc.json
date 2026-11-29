@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "product",
-    "covers": "quirk: any direction other than 1 sorts descending",
+    "covers": "$sort direction other than 1 / -1 → error",
     "id": "sort-zero-is-desc",
     "pipeline": [
       {
@@ -24,11 +24,11 @@
     "result": {
       "content": [
         {
-          "text": "[{\"sku\":\"LAP-002\",\"price\":1799.99},{\"sku\":\"LAP-001\",\"price\":899.0},{\"sku\":\"PHN-001\",\"price\":699.0},{\"sku\":\"KIT-001\",\"price\":429.0},{\"sku\":\"LAP-003\",\"price\":349.5},{\"sku\":\"GRD-002\",\"price\":319.0},{\"sku\":\"PHN-002\",\"price\":249.95},{\"sku\":\"KIT-002\",\"price\":89.9},{\"sku\":\"KIT-003\",\"price\":39.99},{\"sku\":\"GRD-001\",\"price\":29.95}]",
+          "text": "Error executing tool query_data_collections: $sort direction for 'price' must be 1 (ascending) or -1 (descending), got 0",
           "type": "text"
         }
       ],
-      "isError": false
+      "isError": true
     }
   }
 }

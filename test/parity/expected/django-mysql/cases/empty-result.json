@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: empty result returns [] unrendered (no content)",
+    "covers": "empty result → []",
     "id": "empty-result",
     "pipeline": [
       {
@@ -16,7 +16,12 @@
     "id": 59,
     "jsonrpc": "2.0",
     "result": {
-      "content": [],
+      "content": [
+        {
+          "text": "[]",
+          "type": "text"
+        }
+      ],
       "isError": false
     }
   }

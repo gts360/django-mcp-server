@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: the target's get_queryset (active=True) is not applied",
+    "covers": "the target's get_queryset (active=True) bounds what the alias reads",
     "id": "lookup-bypasses-target-scope",
     "pipeline": [
       {
@@ -37,7 +37,7 @@
     "result": {
       "content": [
         {
-          "text": "[{\"number\":\"ORD-1011\",\"who\":\"Gijs Bakker\"},{\"number\":\"ORD-1012\",\"who\":\"Gijs Bakker\"},{\"number\":\"ORD-1013\",\"who\":\"Gijs Bakker\"}]",
+          "text": "[]",
           "type": "text"
         }
       ],

@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: $sort does not translate lookup aliases → error",
+    "covers": "$sort on a lookup alias field",
     "id": "sort-on-alias",
     "pipeline": [
       {
@@ -31,11 +31,11 @@
     "result": {
       "content": [
         {
-          "text": "Error executing tool query_data_collections: Cannot resolve keyword 'c.name' into field. Choices are: billing_identity, billing_identity_id, customer, customer_id, id, line_items, metadata, number, placed_at, status, total",
+          "text": "[{\"number\":\"ORD-1011\"},{\"number\":\"ORD-1012\"},{\"number\":\"ORD-1013\"},{\"number\":\"ORD-1003\"},{\"number\":\"ORD-1001\"},{\"number\":\"ORD-1002\"},{\"number\":\"ORD-1005\"},{\"number\":\"ORD-1006\"},{\"number\":\"ORD-1009\"},{\"number\":\"ORD-1014\"},{\"number\":\"ORD-1004\"},{\"number\":\"ORD-1007\"},{\"number\":\"ORD-1008\"},{\"number\":\"ORD-1010\"}]",
           "type": "text"
         }
       ],
-      "isError": true
+      "isError": false
     }
   }
 }

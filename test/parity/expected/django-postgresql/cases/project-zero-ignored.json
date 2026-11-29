@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: 0 is not an exclusion, the key is just skipped",
+    "covers": "$project mixing inclusion and exclusion → error",
     "id": "project-zero-ignored",
     "pipeline": [
       {
@@ -27,11 +27,11 @@
     "result": {
       "content": [
         {
-          "text": "[{\"number\":\"ORD-1001\"},{\"number\":\"ORD-1002\"}]",
+          "text": "Error executing tool query_data_collections: $project cannot mix inclusion and exclusion (except for _id): list the fields to keep, or only the fields to drop",
           "type": "text"
         }
       ],
-      "isError": false
+      "isError": true
     }
   }
 }

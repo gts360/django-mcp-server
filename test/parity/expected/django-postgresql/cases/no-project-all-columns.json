@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "customer",
-    "covers": "quirk: no $project → every column (email, notes) despite `fields`; get_queryset scope applies",
+    "covers": "no $project → the published fields; get_queryset scope applies",
     "id": "no-project-all-columns",
     "pipeline": [
       {
@@ -18,7 +18,7 @@
     "result": {
       "content": [
         {
-          "text": "[{\"id\":1,\"name\":\"Anna de Vries\",\"email\":\"anna1@example.com\",\"country\":\"NL\",\"active\":true,\"signed_up_on\":\"2023-02-21\",\"notes\":null},{\"id\":2,\"name\":\"Bram Peeters\",\"email\":\"bram2@example.com\",\"country\":\"BE\",\"active\":true,\"signed_up_on\":\"2023-03-30\",\"notes\":null},{\"id\":3,\"name\":\"Clara Müller\",\"email\":\"clara3@example.com\",\"country\":\"DE\",\"active\":true,\"signed_up_on\":\"2023-05-06\",\"notes\":\"Note for customer 3\"},{\"id\":5,\"name\":\"Emma Claes\",\"email\":\"emma5@example.com\",\"country\":\"BE\",\"active\":true,\"signed_up_on\":\"2023-07-19\",\"notes\":null},{\"id\":6,\"name\":\"Felix Schmidt\",\"email\":\"felix6@example.com\",\"country\":\"DE\",\"active\":true,\"signed_up_on\":\"2023-08-25\",\"notes\":\"Note for customer 6\"},{\"id\":8,\"name\":\"Hanna Wouters\",\"email\":\"hanna8@example.com\",\"country\":\"BE\",\"active\":true,\"signed_up_on\":\"2023-11-07\",\"notes\":null}]",
+          "text": "[{\"id\":1,\"name\":\"Anna de Vries\",\"country\":\"NL\",\"active\":true,\"signed_up_on\":\"2023-02-21\"},{\"id\":2,\"name\":\"Bram Peeters\",\"country\":\"BE\",\"active\":true,\"signed_up_on\":\"2023-03-30\"},{\"id\":3,\"name\":\"Clara Müller\",\"country\":\"DE\",\"active\":true,\"signed_up_on\":\"2023-05-06\"},{\"id\":5,\"name\":\"Emma Claes\",\"country\":\"BE\",\"active\":true,\"signed_up_on\":\"2023-07-19\"},{\"id\":6,\"name\":\"Felix Schmidt\",\"country\":\"DE\",\"active\":true,\"signed_up_on\":\"2023-08-25\"},{\"id\":8,\"name\":\"Hanna Wouters\",\"country\":\"BE\",\"active\":true,\"signed_up_on\":\"2023-11-07\"}]",
           "type": "text"
         }
       ],

@@ -21,7 +21,7 @@
     "result": {
       "content": [
         {
-          "text": "billing_identity_id,customer_id,id,metadata,metadata.channel,metadata.coupon,number,placed_at,status,total\r\n,2,1,,web,,ORD-1001,2024-11-26 12:23:00+00:00,cancelled,499.90\r\n,2,2,,,,ORD-1002,2024-12-19 17:53:00+00:00,shipped,2386.90\r\n",
+          "text": "customer_id,id,number,placed_at,status,total\r\n2,1,ORD-1001,2024-11-26 12:23:00+00:00,cancelled,499.90\r\n2,2,ORD-1002,2024-12-19 17:53:00+00:00,shipped,2386.90\r\n",
           "type": "text"
         }
       ],

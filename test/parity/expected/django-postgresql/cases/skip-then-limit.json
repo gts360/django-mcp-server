@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: $skip is applied after $limit whatever the order (3 - 2 = 1 row)",
+    "covers": "$skip then $limit, applied in order",
     "id": "skip-then-limit",
     "pipeline": [
       {
@@ -29,7 +29,7 @@
     "result": {
       "content": [
         {
-          "text": "[{\"id\":3}]",
+          "text": "[{\"id\":3},{\"id\":4},{\"id\":5}]",
           "type": "text"
         }
       ],

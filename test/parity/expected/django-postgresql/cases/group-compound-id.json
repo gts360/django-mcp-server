@@ -32,7 +32,7 @@
     "result": {
       "content": [
         {
-          "text": "[{\"n\":3,\"_id\":{\"status\":\"cancelled\",\"country\":\"BE\"}},{\"n\":1,\"_id\":{\"status\":\"cancelled\",\"country\":\"NL\"}},{\"n\":1,\"_id\":{\"status\":\"shipped\",\"country\":\"DE\"}},{\"n\":1,\"_id\":{\"status\":\"pending\",\"country\":\"NL\"}},{\"n\":1,\"_id\":{\"status\":\"paid\",\"country\":\"BE\"}},{\"n\":1,\"_id\":{\"status\":\"pending\",\"country\":\"BE\"}},{\"n\":2,\"_id\":{\"status\":\"pending\",\"country\":\"DE\"}},{\"n\":2,\"_id\":{\"status\":\"shipped\",\"country\":\"BE\"}},{\"n\":2,\"_id\":{\"status\":\"paid\",\"country\":\"NL\"}}]",
+          "text": "[{\"n\":3,\"_id\":{\"status\":\"cancelled\",\"country\":\"BE\"}},{\"n\":1,\"_id\":{\"status\":\"cancelled\",\"country\":null}},{\"n\":1,\"_id\":{\"status\":\"paid\",\"country\":\"BE\"}},{\"n\":1,\"_id\":{\"status\":\"paid\",\"country\":\"NL\"}},{\"n\":1,\"_id\":{\"status\":\"paid\",\"country\":null}},{\"n\":1,\"_id\":{\"status\":\"pending\",\"country\":\"BE\"}},{\"n\":2,\"_id\":{\"status\":\"pending\",\"country\":\"DE\"}},{\"n\":1,\"_id\":{\"status\":\"pending\",\"country\":null}},{\"n\":2,\"_id\":{\"status\":\"shipped\",\"country\":\"BE\"}},{\"n\":1,\"_id\":{\"status\":\"shipped\",\"country\":\"DE\"}}]",
           "type": "text"
         }
       ],

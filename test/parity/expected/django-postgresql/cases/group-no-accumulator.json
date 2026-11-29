@@ -1,0 +1,28 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "$group without accumulators gives one row per group",
+    "id": "group-no-accumulator",
+    "pipeline": [
+      {
+        "$group": {
+          "_id": "$status"
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 102,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"status\":\"cancelled\"},{\"status\":\"pending\"},{\"status\":\"paid\"},{\"status\":\"shipped\"}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

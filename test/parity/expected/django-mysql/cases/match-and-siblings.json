@@ -1,0 +1,50 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "keys next to $and/$nor are ANDed",
+    "id": "match-and-siblings",
+    "pipeline": [
+      {
+        "$match": {
+          "$and": [
+            {
+              "total": {
+                "$gt": 100
+              }
+            }
+          ],
+          "$nor": [
+            {
+              "status": "cancelled"
+            }
+          ],
+          "customer": 2
+        }
+      },
+      {
+        "$sort": {
+          "id": 1
+        }
+      },
+      {
+        "$project": {
+          "number": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 105,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"number\":\"ORD-1002\"},{\"number\":\"ORD-1006\"},{\"number\":\"ORD-1014\"}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

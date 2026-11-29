@@ -14,7 +14,7 @@
     "result": {
       "content": [
         {
-          "text": "Error executing tool explode: exploded: boom",
+          "text": "Error executing tool explode",
           "type": "text"
         }
       ],
