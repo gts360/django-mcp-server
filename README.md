@@ -97,6 +97,12 @@ class CityTool(ModelQueryToolset):
 
 ```
 
+A collection publishes only what its `fields` and `exclude_fields` allow: query results, `$match`,
+`$sort`, `$group` and `$lookup` aliases cannot reach other columns, nor references to models that
+no collection of the same server publishes. The primary key can always be queried. `get_queryset()`
+bounds the collection's rows, also when another collection joins it through `$lookup`: a reference
+to a row outside it reads as null.
+
 Or create a sub class of `MCPToolset` to publish generic methods (private _ methods are not published) 
 
 Example:

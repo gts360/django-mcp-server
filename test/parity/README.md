@@ -89,8 +89,8 @@ them changes the goldens:
 - Decimals render as JSON floats in query results (`499.9`). DRF serializers
   (tool output) render them as strings (`"1398.00"`). Averages carry SQLite
   float noise (`1016.16333333333`).
-- CSV output sorts columns alphabetically, flattens JSON columns
-  (`metadata.channel`), and prints datetimes as `2024-11-26 12:23:00+00:00`.
+- CSV output sorts columns alphabetically and prints datetimes as
+  `2024-11-26 12:23:00+00:00`.
 - Custom tools: a `dict` return is pretty-printed JSON (indent 2), and a
   `list` return becomes one text content per element. On mcp 2.x an exception
   in a custom tool reaches the client as a bare `Error executing tool <name>`;

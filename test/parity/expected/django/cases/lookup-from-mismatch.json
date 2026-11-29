@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: `from` is not checked against the FK target",
+    "covers": "`from` must be the collection the FK points at → error",
     "id": "lookup-from-mismatch",
     "pipeline": [
       {
@@ -35,11 +35,11 @@
     "result": {
       "content": [
         {
-          "text": "[{\"number\":\"ORD-1001\",\"who\":\"Bram Peeters\"},{\"number\":\"ORD-1002\",\"who\":\"Bram Peeters\"}]",
+          "text": "Error executing tool query_data_collections: $lookup localField 'customer' points at Customer, not at the 'product' collection.",
           "type": "text"
         }
       ],
-      "isError": false
+      "isError": true
     }
   }
 }

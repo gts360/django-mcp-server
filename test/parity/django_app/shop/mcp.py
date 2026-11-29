@@ -29,11 +29,11 @@ class CategoryCollection(ModelQueryToolset):
 
 class CustomerCollection(ModelQueryToolset):
     model = Customer
-    # Whitelist shapes only the schema: without $project the rows still carry email and notes.
+    # Rows, filters and $lookup aliases reach only these fields (not email or notes).
     fields = ["id", "name", "country", "active", "signed_up_on"]
 
     def get_queryset(self):
-        # Not applied when another collection reaches customers via $lookup.
+        # Also bounds what a $lookup from another collection reads.
         return super().get_queryset().filter(active=True)
 
 

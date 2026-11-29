@@ -26,7 +26,7 @@
     "result": {
       "content": [
         {
-          "text": "[{\"id\":1,\"number\":\"ORD-1001\",\"customer_id\":2,\"billing_identity_id\":null,\"status\":\"cancelled\",\"total\":499.9,\"placed_at\":\"2024-11-26T12:23:00Z\",\"metadata\":{\"channel\":\"web\",\"coupon\":null}}]",
+          "text": "[{\"id\":1,\"number\":\"ORD-1001\",\"customer_id\":2,\"billing_identity_id\":null,\"status\":\"cancelled\",\"total\":499.9,\"placed_at\":\"2024-11-26T12:23:00Z\"}]",
           "type": "text"
         }
       ],

@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "customer",
-    "covers": "filter on a field outside `fields` (email) is accepted",
+    "covers": "filter on a field outside `fields` (email) → error",
     "id": "match-unlisted-field",
     "pipeline": [
       {
@@ -24,11 +24,11 @@
     "result": {
       "content": [
         {
-          "text": "[{\"id\":1,\"name\":\"Anna de Vries\"}]",
+          "text": "Error executing tool query_data_collections: Cannot resolve keyword 'email' into field. Choices are: active, country, id, name, signed_up_on",
           "type": "text"
         }
       ],
-      "isError": false
+      "isError": true
     }
   }
 }

@@ -1,7 +1,7 @@
 {
   "case": {
     "collection": "order",
-    "covers": "quirk: alias reaches fields outside the target's `fields` (email)",
+    "covers": "alias field outside the target's `fields` (email) → error",
     "id": "lookup-unlisted-target-field",
     "pipeline": [
       {
@@ -35,11 +35,11 @@
     "result": {
       "content": [
         {
-          "text": "[{\"number\":\"ORD-1001\",\"email\":\"bram2@example.com\"},{\"number\":\"ORD-1002\",\"email\":\"bram2@example.com\"}]",
+          "text": "Error executing tool query_data_collections: Cannot resolve keyword 'email' into field. Choices are: active, country, id, name, signed_up_on",
           "type": "text"
         }
       ],
-      "isError": false
+      "isError": true
     }
   }
 }

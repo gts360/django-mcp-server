@@ -21,7 +21,7 @@
     "result": {
       "content": [
         {
-          "text": "Error executing tool query_data_collections: Invalid lookup from collection 'user'  : please reveiw schemas.",
+          "text": "Error executing tool query_data_collections: $lookup from 'user': no such collection on this server. Collections: category, customer, lineitem, order, product",
           "type": "text"
         }
       ],

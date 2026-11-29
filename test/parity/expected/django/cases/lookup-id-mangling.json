@@ -29,12 +29,7 @@
     "id": 73,
     "jsonrpc": "2.0",
     "result": {
-      "content": [
-        {
-          "text": "[{\"number\":\"ORD-1012\"}]",
-          "type": "text"
-        }
-      ],
+      "content": [],
       "isError": false
     }
   }

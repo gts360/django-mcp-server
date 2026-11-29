@@ -9,7 +9,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist, FieldError
 from django.db import connections, models
-from django.db.models import Q, QuerySet, Count, Sum, Model
+from django.db.models import Q, QuerySet, Count, Sum, Model, OuterRef, Subquery
 from django.db.models import CharField, TextField
 from django.db.models import Avg, Max, Min
 from django.utils.module_loading import import_string
@@ -152,7 +152,7 @@ All other stages NOT SUPPORTED : $addFields, $set, $unset, $unwind ...
 
 def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
                            allowed_models: list = None, extended_operators: list = None,
-                           text_search_fields: list | str = '*'):
+                           text_search_fields: list | str = '*', collections: dict = None):
     """
     Apply a JSON-like query to a Django QuerySet using a subset of MangoDB aggregation pipeline syntax.
     see pipeline_dsl_spec() for details.
@@ -161,6 +161,9 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
     :param allowed_models: List of allowed models for $lookup stages. If None, all models are allowed. Can be the string name or the Model class.
     :param extended_operators: List of Queryset API lookups to support as exetended operators. this interprets {"<field>":{"$<op>": value} as Q({field}__{op}=value)
     :param text_search_fields: List of field names to apply `$text` full-text search to. Use "*" to apply to all CharField and TextField fields of the model. Required if `$text` is used.
+    :param collections: The collections of the server, {name: ModelQueryToolset instance}. When given, the
+        pipeline reaches only published fields (and primary keys), a $lookup must name the collection its
+        localField points at, and that collection's get_queryset() bounds what the $lookup reads.
     :return: an iterable (eventually the queryset) of JSON results.
     """
 
@@ -175,12 +178,15 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
         text_search_fields = [f.name for f in model._meta.get_fields() if
                               isinstance(f, (CharField, TextField)) and f.concrete and not f.is_relation]
 
-    fields = _Fields(model)
+    base_collection = None
+    if collections is not None:
+        base_collection = next((c for c in collections.values() if c.model is model), None)
+    fields = _Fields(model, base_collection.get_query_fields() if base_collection else None)
 
     # First pass: Apply lookups
     for stage in pipeline:
         if "$lookup" in stage:
-            fields.add_lookup(stage["$lookup"], allowed_models)
+            queryset = fields.add_lookup(queryset, stage["$lookup"], allowed_models, collections)
 
     # Second pass: Apply rest, in order. $skip/$limit only narrow a window, which is applied at the
     # end, or before a later stage that has to filter, sort or group the rows inside it.
@@ -250,7 +256,10 @@ def apply_json_mango_query(queryset: QuerySet, pipeline: list[dict],
         return _postprocess_projection(window.apply(queryset.values(*projection_mapping.values())),
                                        projection_mapping)
 
-    return _postprocess_projection(window.apply(queryset.values()), None)
+    if fields.base.published is None:
+        return _postprocess_projection(window.apply(queryset.values()), None)
+    default = dict(fields.default_output())
+    return _postprocess_projection(window.apply(queryset.values(*default.values())), default)
 
 
 def _group(queryset, group, fields):
@@ -364,21 +373,37 @@ def _check_count(stage, n):
 
 
 class _Source:
-    """The fields of the base collection, or of one $lookup alias, as queryset paths."""
+    """The fields of the base collection, or of one $lookup alias, as queryset paths.
 
-    def __init__(self, model, prefix=""):
+    published: {name: model field} a pipeline may reach (FKs by name and column), or None for any field.
+    The primary key is always reachable. A source is either joined (paths under `prefix`) or, for a
+    collection whose get_queryset() restricts rows, read through "_mcp_<alias>__<name>" subquery annotations.
+    """
+
+    def __init__(self, model, published=None, prefix="", annotated=None):
         self.model = model
+        self.published = published
         self.prefix = prefix
+        self.annotated = annotated
+
+    def check(self, name):
+        pk = self.model._meta.pk
+        if self.published is None or name in ("_id", "pk", pk.name, pk.attname) or name in self.published:
+            return
+        raise ValueError(f"Cannot resolve keyword '{name}' into field. "
+                         f"Choices are: {', '.join(sorted(self.published))}")
 
     def path(self, name):
-        return self.prefix + ("pk" if name == "_id" else name)
+        self.check(name)
+        name = "pk" if name == "_id" else name
+        return f"_mcp_{self.annotated}__{name}" if self.annotated else self.prefix + name
 
 
 class _Fields:
     """Resolves pipeline field references ("field", "alias.field", "_id") to queryset paths."""
 
-    def __init__(self, model):
-        self.base = _Source(model)
+    def __init__(self, model, published=None):
+        self.base = _Source(model, published)
         self.aliases = {}
 
     def split(self, ref):
@@ -393,12 +418,19 @@ class _Fields:
         source, name = self.split(ref)
         return source.path(name)
 
-    def add_lookup(self, lookup, allowed_models):
+    def default_output(self):
+        """The (key, path) pairs of a row without $project: the published columns, or all of them."""
+        published = self.base.published
+        return [(f.attname, f.attname) for f in self.base.model._meta.concrete_fields
+                if published is None or f.name in published]
+
+    def add_lookup(self, queryset, lookup, allowed_models, collections):
         from_model_name = lookup["from"]
-        if allowed_models is not None and from_model_name.lower() not in allowed_models:
+        if collections is None and allowed_models is not None and from_model_name.lower() not in allowed_models:
             raise ValueError(f"Invalid lookup from collection '{from_model_name}'  : please reveiw schemas.")
 
         source, name = self.split(lookup["localField"])
+        source.check(name)
         try:
             local_field = source.model._meta.get_field(name)
         except FieldDoesNotExist:
@@ -412,8 +444,40 @@ class _Fields:
         if foreign_field_name != related_model._meta.pk.name and foreign_field_name != "_id" and foreign_field_name != "pk":
             raise ValueError(f"Invalid foreignField '{lookup['foreignField']}': please review supported pipeline syntax and  schemas for {source.model._meta.model_name}.")
 
+        alias = lookup["as"]
+        if not isinstance(alias, str) or not alias.isidentifier() or "__" in alias:
+            raise ValueError(f"Invalid $lookup 'as' {alias!r}: use a plain name such as \"customer\".")
         # The relation by its name, also when localField gives its column (customer_id).
-        self.aliases[lookup["as"]] = _Source(related_model, source.path(local_field.name) + "__")
+        local_path = source.path(local_field.name)
+
+        if collections is None:
+            self.aliases[alias] = _Source(related_model, prefix=local_path + "__")
+            return queryset
+
+        collection = collections.get(from_model_name.lower())
+        if collection is None:
+            raise ValueError(f"$lookup from '{from_model_name}': no such collection on this server. "
+                             f"Collections: {', '.join(sorted(collections))}")
+        if collection.model._meta.concrete_model is not related_model._meta.concrete_model:
+            raise ValueError(f"$lookup localField '{lookup['localField']}' points at {related_model.__name__}, "
+                             f"not at the '{from_model_name}' collection.")
+        published = collection.get_query_fields()
+        scope = collection.get_queryset()
+
+        # shortcut: a scope counts as restricting rows when it filters or slices; one narrowed another way
+        # (a raw join, a custom manager doing so outside WHERE) is joined in full. Upgrade if that happens.
+        if not (source.annotated or scope.query.where or scope.query.is_sliced):
+            self.aliases[alias] = _Source(related_model, published, prefix=local_path + "__")
+            return queryset
+
+        # A join would read rows the collection does not publish: read each field through a subquery on its
+        # queryset instead. Rows whose reference is outside it see null, as with a left join.
+        if scope.query.is_sliced:
+            scope = collection.model._default_manager.filter(pk__in=scope.values("pk"))
+        target = scope.filter(pk=OuterRef(local_path))
+        self.aliases[alias] = _Source(related_model, published, annotated=alias)
+        return queryset.annotate(**{f"_mcp_{alias}__{name}": Subquery(target.values(name)[:1])
+                                    for name in [*published, "pk"]})
 
 
 def _interpret_projection(projection, fields):
@@ -594,6 +658,25 @@ class ModelQueryToolset(metaclass=ModelQueryToolsetMeta):
             )
         return cls._effective_excluded_fields
 
+    @classmethod
+    def get_query_fields(cls):
+        """
+        The fields a query pipeline may reach, {name: field}, with references also under their column name
+        (customer_id). Those `fields` and `exclude_fields` publish, and references to a collection of the same
+        server (or a proxy of its model). The primary key is reachable whether or not it is listed here.
+        """
+        published = {m._meta.concrete_model for m in cls.get_published_models()}
+        excluded = set(cls.exclude_fields or [])
+        ret = {}
+        for f in cls.model._meta.get_fields():
+            if not f.concrete or (cls.fields is not None and f.name not in cls.fields) or f.name in excluded:
+                continue
+            if f.is_relation and f.related_model._meta.concrete_model not in published:
+                continue
+            ret[f.name] = f
+            ret[f.attname] = f
+        return ret
+
     def get_queryset(self) -> QuerySet:
         """
         Returns the queryset to use for this toolset. This method can be overridden to filter the queryset
@@ -614,17 +697,18 @@ class _QueryExecutor:
         self.request = request
 
     def query(self, collection : str, search_pipeline: list[dict] = []):
-        mql_model = self.query_tool_models.get(collection.lower())
-        if not mql_model:
+        if collection.lower() not in self.query_tool_models:
             raise ToolError(f"No such collection, available collections: {', '.join(self.query_tool_models.keys())}")
-        instance = mql_model(self.context, self.request)
+        collections = {name: cls(self.context, self.request) for name, cls in self.query_tool_models.items()}
+        instance = collections[collection.lower()]
         qs = instance.get_queryset()
 
         try:
             ret = list(apply_json_mango_query(qs, search_pipeline,
                                                text_search_fields=instance.get_text_search_fields(),
                                                allowed_models=instance.get_published_models(),
-                                               extended_operators=instance.extra_filters))
+                                               extended_operators=instance.extra_filters,
+                                               collections=collections))
         except (ValueError, FieldError) as exp:
             # mcp 2.x shows the client the text of ToolError only: these explain what is wrong with the pipeline.
             raise ToolError(str(exp)) from exp
