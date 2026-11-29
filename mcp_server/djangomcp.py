@@ -3,25 +3,34 @@ import functools
 import inspect
 import json
 import logging
+import os
 from importlib import import_module
 from io import BytesIO
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Type, Callable
+from typing import TYPE_CHECKING, Any, Type, Callable
 
 from asgiref.sync import sync_to_async, async_to_sync
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import QuerySet
 from django.http import HttpResponse, HttpRequest
 from mcp.server import MCPServer
+from mcp.server.extension import Extension, MethodBinding
+from mcp.server.lowlevel.helper_types import ReadResourceContents
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.shared.exceptions import MCPError
+from mcp_types import INTERNAL_ERROR, INVALID_PARAMS, PaginatedRequestParams, RequestParams, Resource as MCPResource
 from rest_framework.exceptions import APIException
 from rest_framework.mixins import CreateModelMixin, UpdateModelMixin, DestroyModelMixin, ListModelMixin
 from rest_framework.serializers import Serializer
 from rest_framework.test import APIRequestFactory
 from starlette.datastructures import Headers
 from starlette.types import Scope, Receive, Send
+
+from .skills import (EXTENSION_ID as SKILLS_EXTENSION_ID, SkillError, SkillFileChanged, is_manifest_uri,
+                     load_skills, mime_type as skill_mime_type, read_skill_file)
 
 if TYPE_CHECKING:
     pass
@@ -92,7 +101,7 @@ async def _call_starlette_handler(django_request: HttpRequest, session_manager: 
         "headers": [
                        (key.lower().encode("latin-1"), value.encode("latin-1"))
                        for key, value in django_request.headers.items() if key.lower() != "content-length"
-                   ] + [("Content-Length", str(len(body)).encode("latin-1"))],
+                   ] + [(b"content-length", str(len(body)).encode("latin-1"))],
         "path": django_request.path,
         "raw_path": django_request.get_full_path().encode("utf-8"),
         "query_string": django_request.META["QUERY_STRING"].encode("latin-1"),
@@ -160,15 +169,67 @@ class _ToolsetMethodCaller:
 
 MCP_SESSION_ID_HDR = "Mcp-Session-Id"
 
+skills_dirs = []
+"Skills directories of every server, watched by the development autoreloader."
+
+
+class _GetSkillParams(RequestParams):
+    uri: Any = None
+
+
+class _SkillsExtension(Extension):
+    """The MCP Skills extension (SEP-2640): skills/list and skills/get over a fixed set of skills."""
+
+    identifier = SKILLS_EXTENSION_ID
+
+    def __init__(self, skills):
+        self.skills = skills
+        self.by_uri = {skill.uri: skill for skill in skills}
+
+    def methods(self):
+        return [MethodBinding("skills/list", PaginatedRequestParams, self.list_skills),
+                MethodBinding("skills/get", _GetSkillParams, self.get_skill)]
+
+    async def list_skills(self, ctx, params):
+        # shortcut: one page whatever the cursor; paginate if servers come to publish hundreds of skills.
+        return {"skills": [skill.to_dict() for skill in self.skills]}
+
+    async def get_skill(self, ctx, params):
+        uri = params.uri
+        data = {"uri": uri} if isinstance(uri, str) else None
+        if not is_manifest_uri(uri):
+            raise MCPError(code=INVALID_PARAMS, message="Invalid params: uri is not a skill SKILL.md URI", data=data)
+        skill = self.by_uri.get(uri)
+        if skill is None:
+            raise MCPError(code=INVALID_PARAMS, message=f"Skill not found: {json.dumps(uri)}", data=data)
+        return {"skill": skill.to_dict()}
+
+
 
 # FIXME: shall I reimplement the necessary without the
 # Stuff pulled to support embedded server ?
 class DjangoMCP(MCPServer):
 
-    def __init__(self, name=None, instructions=None, stateless=False):
+    def __init__(self, name=None, instructions=None, stateless=False, skills=None):
+        """
+        :param skills: A directory of skill directories (each holding a SKILL.md) to publish through the MCP
+            Skills extension. Scanned here, so a broken skill fails at startup.
+        """
+        name = name or "django_mcp_server"
+        self.skills = None
+        extensions = None
+        if skills is not None:
+            try:
+                self.skills = load_skills(skills)
+            except SkillError as exc:
+                raise ImproperlyConfigured(f"MCP server {name!r} skills: {exc}") from exc
+            extensions = [_SkillsExtension(self.skills)]
+            skills_dirs.append(os.fspath(skills))
+        self._skill_files = {f.uri: f for skill in self.skills or [] for f in skill.files}
+        self._skill_roots = [skill.root + "/" for skill in self.skills or []]
         # Prevent extra server settings as we do not use the embedded server
         # instructions must be keyword-only: in mcp 2.x the second positional is title
-        super().__init__(name or "django_mcp_server", instructions=instructions)
+        super().__init__(name, instructions=instructions, extensions=extensions)
         self.stateless = stateless
         engine = import_module(settings.SESSION_ENGINE)
         self.SessionStore = engine.SessionStore
@@ -183,6 +244,30 @@ class DjangoMCP(MCPServer):
                 name="get_server_instructions",
                 description="Return MCP server instructions (if any). Always call first."
             )
+
+    async def list_resources(self):
+        resources = await super().list_resources()
+        listed = {str(resource.uri) for resource in resources}
+        return resources + [
+            MCPResource(uri=skill.uri, name=skill.name, description=skill.frontmatter["description"],
+                        mime_type="text/markdown")
+            for skill in self.skills or [] if skill.uri not in listed
+        ]
+
+    async def read_resource(self, uri, context=None):
+        uri = str(uri)
+        record = self._skill_files.get(uri)
+        if record is not None:
+            try:
+                content = read_skill_file(record)
+            except SkillFileChanged as exc:
+                logger.error("Skill file not served: %s", exc)
+                raise MCPError(code=INTERNAL_ERROR, message="Skill file changed since registration") from exc
+            return [ReadResourceContents(content=content, mime_type=skill_mime_type(record))]
+        if any(uri.startswith(root) for root in self._skill_roots):
+            # The manifest lists every file of the skill, so this one is not served.
+            raise MCPError(code=INVALID_PARAMS, message=f"Skill file not found: {json.dumps(uri)}", data={"uri": uri})
+        return await super().read_resource(uri, context)
 
     @property
     def session_manager(self) -> StreamableHTTPSessionManager:
