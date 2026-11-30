@@ -318,6 +318,59 @@ and `/path/to/your/project/` is the path to your django project.
 
 
 
+## Demo app
+
+[`examples/mcpexample`](examples/mcpexample) is a small Django project, a bird counter, that uses every
+feature in this README. Run it:
+
+```bash
+pip install -e ".[skills]" djangorestframework-csv drf-excel
+cd examples/mcpexample
+python manage.py runserver
+```
+
+The bundled `db.sqlite3` already has birds, locations and cities in it.
+
+### Endpoints
+
+| Endpoint | Server | Auth | Serves |
+|---|---|---|---|
+| `/mcp` | global (`mymcp`), stateful | DRF token | query tool, custom tools, DRF tools |
+| `/mcpunsecured` | the same global server | none | the same tools, for quick local tries |
+| `/altmcp` | `altserver`, stateless | none | the bird-census skill and the `@confirm` tools |
+
+For `/mcp`, create a token in Django Admin (`/admin/`, *Auth Token*) and send
+`Authorization: Token <key>`.
+
+### What it shows
+
+All in [`bird_counter/mcp.py`](examples/mcpexample/bird_counter/mcp.py):
+
+- **Query tool:** `ModelQueryToolset` collections for `Bird`, `Location` and `City`. `BirdQuery` narrows
+  rows with `get_queryset()` and answers in CSV (`output_format = "csv"`).
+- **Custom toolset:** `SpeciesCount.increment_species`, with its output serialized by a DRF serializer
+  (`@drf_serialize_output`). Methods starting with `_` aren't published.
+- **Low-level tools:** `get_species_count` (`@mcp.tool()`, async) on the global server, and
+  `get_bird_news` on the secondary server.
+- **DRF views as tools:** create, update, delete and list tools for `Location`, built from DRF views and
+  viewsets with `drf_publish_*_mcp_tool`.
+- **Secondary endpoint:** `second_mcp = DjangoMCP(name="altserver", stateless=True, skills=...)`, served
+  at `/altmcp`. See [Secondary MCP endpoint](#secondary-mcp-endpoint).
+- **Skills:** [`bird_counter/mcp_skills/bird-census/SKILL.md`](examples/mcpexample/bird_counter/mcp_skills/bird-census/SKILL.md)
+  tells the client how to log sightings and reset counts. See [Skills](#skills).
+- **Confirmations:** `BirdCensusTools.reset_species_count` always asks the user before it runs.
+  `record_sighting` asks only for more than 100 birds. See
+  [Asking the user before a tool runs](#asking-the-user-before-a-tool-runs).
+- **Auth and output:** token authentication (`DJANGO_MCP_AUTHENTICATION_CLASSES`), JSON and CSV renderers
+  (`DJANGO_MCP_OUTPUT_RENDERER_CLASSES`) and the `get_server_instructions` tool, all set in
+  [`mcpexample/settings.py`](examples/mcpexample/mcpexample/settings.py).
+
+Skills and confirmations need a client that speaks MCP 2026-07-28. A confirmation also needs form
+elicitation. Other clients just don't see the skill, and get an error from a `@confirm` tool, which
+doesn't run.
+
+Run its tests with `pytest bird_counter/tests.py` (needs `pytest-django`) from `examples/mcpexample`.
+
 ## Skills
 
 ### What a skill is
@@ -698,7 +751,7 @@ MCPServerStreamableHttpView.as_view(permission_classes=[IsAuthenticated], authen
 ## Testing
 
 ### The server
-You can setup you own app or use the [mcpexample django app](examples/mcpexample) app.
+You can set up your own app or use the [demo app](#demo-app).
 
 ### The client
 
