@@ -1,0 +1,38 @@
+{
+  "case": {
+    "collection": "product",
+    "covers": "JSON and decimal rendering",
+    "id": "project-json-decimal",
+    "pipeline": [
+      {
+        "$sort": {
+          "sku": 1
+        }
+      },
+      {
+        "$limit": 3
+      },
+      {
+        "$project": {
+          "price": 1,
+          "sku": 1,
+          "specs": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 106,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{\"sku\":\"GRD-001\",\"price\":29.95,\"specs\":null},{\"sku\":\"GRD-002\",\"price\":319.0,\"specs\":{\"battery\":\"36V\"}},{\"sku\":\"KIT-001\",\"price\":429.0,\"specs\":{\"bar\":15}}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

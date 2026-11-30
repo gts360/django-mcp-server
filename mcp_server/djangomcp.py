@@ -1,25 +1,41 @@
 import contextvars
 import functools
+import hashlib
 import inspect
 import json
 import logging
+import os
 from importlib import import_module
 from io import BytesIO
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Type, Callable
+from typing import TYPE_CHECKING, Any, Type, Callable
 
 from asgiref.sync import sync_to_async, async_to_sync
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import QuerySet
 from django.http import HttpResponse, HttpRequest
-from mcp.server import FastMCP
+from django.utils.encoding import force_bytes
+from mcp.server import MCPServer
+from mcp.server.extension import Extension, MethodBinding
+from mcp.server.lowlevel.helper_types import ReadResourceContents
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.request_state import RequestStateSecurity
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.shared.exceptions import MCPError
+from mcp_types import (INTERNAL_ERROR, INVALID_PARAMS, CallToolResult, ElicitRequest, ElicitRequestFormParams,
+                       InputRequiredResult, PaginatedRequestParams, RequestParams, Resource as MCPResource,
+                       TextContent)
+from rest_framework.exceptions import APIException
 from rest_framework.mixins import CreateModelMixin, UpdateModelMixin, DestroyModelMixin, ListModelMixin
 from rest_framework.serializers import Serializer
 from rest_framework.test import APIRequestFactory
 from starlette.datastructures import Headers
 from starlette.types import Scope, Receive, Send
+
+from .skills import (EXTENSION_ID as SKILLS_EXTENSION_ID, SkillError, SkillFileChanged, is_manifest_uri,
+                     load_skills, mime_type as skill_mime_type, read_skill_file)
 
 if TYPE_CHECKING:
     pass
@@ -50,6 +66,79 @@ def drf_serialize_output(serializer_class: type[Serializer]):
         return fn
 
     return annotator
+
+
+def confirm(fn=None, *, when=None):
+    """
+    Ask the user before this tool runs. On the first call the client shows a form with the tool's name and
+    arguments; the tool runs only when the user accepts. Needs a stateless server and a client that supports
+    form elicitation (MCP 2026-07-28); other clients get an error and the tool doesn't run.
+
+    ```
+    class RefundTools(MCPToolset):
+        @confirm
+        def refund_order(self, order_id: int): ...
+
+        @confirm(when=lambda args: args["amount"] > 100)
+        def refund(self, order_id: int, amount: float): ...
+    ```
+
+    This guards against mistakes, it isn't authorization: a client can answer "accept" without asking anyone.
+    An accepted call can be replayed for 10 minutes, so the tool must be safe to run twice.
+    """
+    def mark(method):
+        method._dmcp_confirm = when or True
+        return method
+
+    return mark(fn) if fn is not None else mark
+
+
+class _Confirmation:
+    """The `@confirm` round trip (SEP-2322 `input_required`, as ror-mcp-server's `confirm:`).
+
+    The SDK seals our request state and binds it to this tool and these exact arguments, so the answer
+    can't be reused for other ones. The tool runs only on a retry carrying our state and an `accept`.
+    """
+
+    MAX_ARGUMENTS_BYTES = 2048  # the user must see everything that will run: longer arguments are refused
+    SCHEMA = {"type": "object", "properties": {}}  # no fields: accept or decline is the answer
+
+    def __init__(self, tool_name, when, arguments, context):
+        self.tool_name = tool_name
+        self.when = when
+        self.arguments = arguments
+        self.context = context
+        self.state = f"django_mcp.confirm:{tool_name}"
+
+    def check(self):
+        """None when the tool may run, otherwise the result to return instead."""
+        context = self.context
+        if context.request_state == self.state:
+            answer = (context.input_responses or {}).get("confirm")
+            if getattr(answer, "action", None) == "accept":
+                return None
+            # A normal result, not an error: a model retries a tool that failed.
+            return CallToolResult(content=[TextContent(type="text", text=f"The user declined {self.tool_name}.")])
+        if self.when is not True and not self.when(dict(self.arguments)):
+            return None
+
+        capabilities = context.client_capabilities
+        elicitation = capabilities.elicitation if capabilities is not None else None
+        if (context.protocol_version or "") < "2026-07-28" or elicitation is None or elicitation.form is None:
+            return self.refuse("needs a client that supports elicitation (MCP 2026-07-28)")
+        shown = json.dumps(self.arguments, cls=DjangoJSONEncoder, indent=2, ensure_ascii=False)
+        if len(json.dumps(self.arguments, cls=DjangoJSONEncoder).encode()) > self.MAX_ARGUMENTS_BYTES:
+            return self.refuse(f"has arguments too long to show for confirmation "
+                               f"(over {self.MAX_ARGUMENTS_BYTES} bytes)")
+        message = f"Run {self.tool_name} with these arguments?\n```json\n{shown}\n```"
+        return InputRequiredResult(
+            input_requests={"confirm": ElicitRequest(params=ElicitRequestFormParams(
+                message=message, requested_schema=self.SCHEMA))},
+            request_state=self.state,
+        )
+
+    def refuse(self, reason):
+        return CallToolResult(content=[TextContent(type="text", text=f"{self.tool_name} {reason}.")], is_error=True)
 
 
 class _SyncToolCallWrapper:
@@ -90,7 +179,7 @@ async def _call_starlette_handler(django_request: HttpRequest, session_manager: 
         "headers": [
                        (key.lower().encode("latin-1"), value.encode("latin-1"))
                        for key, value in django_request.headers.items() if key.lower() != "content-length"
-                   ] + [("Content-Length", str(len(body)).encode("latin-1"))],
+                   ] + [(b"content-length", str(len(body)).encode("latin-1"))],
         "path": django_request.path,
         "raw_path": django_request.get_full_path().encode("utf-8"),
         "query_string": django_request.META["QUERY_STRING"].encode("latin-1"),
@@ -144,8 +233,9 @@ class _ToolsetMethodCaller:
         self.forward_context_kwarg = forward_context_kwarg
 
     def __call__(self, *args, **kwargs):
+        context = kwargs[self.context_kwarg]
         # Get the class instance
-        instance = self.class_(context=kwargs[self.context_kwarg],
+        instance = self.class_(context=context,
                                request=django_request_ctx.get(SimpleNamespace()))
         # Get the method
         method = sync_to_async(_SyncToolCallWrapper(getattr(instance, self.method_name)))
@@ -153,19 +243,90 @@ class _ToolsetMethodCaller:
             # Remove the context kwarg from kwargs
             del kwargs[self.context_kwarg]
 
+        when = getattr(getattr(instance, self.method_name), "_dmcp_confirm", None)
+        if when:
+            arguments = {k: v for k, v in kwargs.items() if k != self.context_kwarg}
+            answer = _Confirmation(self.method_name, when, arguments, context).check()
+            if answer is not None:
+                async def answered():
+                    return answer
+                return answered()
+
         return method(*args, **kwargs)
 
 
 MCP_SESSION_ID_HDR = "Mcp-Session-Id"
 
+def _request_state_security():
+    """Seals `requestState` (the `@confirm` round trip) with keys from SECRET_KEY, so every worker accepts
+    what another one issued; SECRET_KEY_FALLBACKS keep pending confirmations valid through a key rotation."""
+    secrets = [settings.SECRET_KEY, *getattr(settings, "SECRET_KEY_FALLBACKS", [])]
+    keys = [hashlib.sha256(b"django-mcp-server/request-state:" + force_bytes(s)).digest() for s in secrets]
+    return RequestStateSecurity(keys=keys)
+
+
+skills_dirs = []
+"Skills directories of every server, watched by the development autoreloader."
+
+
+class _GetSkillParams(RequestParams):
+    uri: Any = None
+
+
+class _SkillsExtension(Extension):
+    """The MCP Skills extension (SEP-2640): skills/list and skills/get over a fixed set of skills."""
+
+    identifier = SKILLS_EXTENSION_ID
+
+    def __init__(self, skills):
+        self.skills = skills
+        self.by_uri = {skill.uri: skill for skill in skills}
+
+    def methods(self):
+        return [MethodBinding("skills/list", PaginatedRequestParams, self.list_skills),
+                MethodBinding("skills/get", _GetSkillParams, self.get_skill)]
+
+    async def list_skills(self, ctx, params):
+        # shortcut: one page whatever the cursor; paginate if servers come to publish hundreds of skills.
+        return {"skills": [skill.to_dict() for skill in self.skills]}
+
+    async def get_skill(self, ctx, params):
+        uri = params.uri
+        data = {"uri": uri} if isinstance(uri, str) else None
+        if not is_manifest_uri(uri):
+            raise MCPError(code=INVALID_PARAMS, message="Invalid params: uri is not a skill SKILL.md URI", data=data)
+        skill = self.by_uri.get(uri)
+        if skill is None:
+            raise MCPError(code=INVALID_PARAMS, message=f"Skill not found: {json.dumps(uri)}", data=data)
+        return {"skill": skill.to_dict()}
+
+
 
 # FIXME: shall I reimplement the necessary without the
 # Stuff pulled to support embedded server ?
-class DjangoMCP(FastMCP):
+class DjangoMCP(MCPServer):
 
-    def __init__(self, name=None, instructions=None, stateless=False):
+    def __init__(self, name=None, instructions=None, stateless=False, skills=None):
+        """
+        :param skills: A directory of skill directories (each holding a SKILL.md) to publish through the MCP
+            Skills extension. Scanned here, so a broken skill fails at startup.
+        """
+        name = name or "django_mcp_server"
+        self.skills = None
+        extensions = None
+        if skills is not None:
+            try:
+                self.skills = load_skills(skills)
+            except SkillError as exc:
+                raise ImproperlyConfigured(f"MCP server {name!r} skills: {exc}") from exc
+            extensions = [_SkillsExtension(self.skills)]
+            skills_dirs.append(os.fspath(skills))
+        self._skill_files = {f.uri: f for skill in self.skills or [] for f in skill.files}
+        self._skill_roots = [skill.root + "/" for skill in self.skills or []]
         # Prevent extra server settings as we do not use the embedded server
-        super().__init__(name or "django_mcp_server", instructions)
+        # instructions must be keyword-only: in mcp 2.x the second positional is title
+        super().__init__(name, instructions=instructions, extensions=extensions,
+                         request_state_security=_request_state_security())
         self.stateless = stateless
         engine = import_module(settings.SESSION_ENGINE)
         self.SessionStore = engine.SessionStore
@@ -173,7 +334,7 @@ class DjangoMCP(FastMCP):
         # Optionally publish a tool that returns the global server instructions
         if getattr(settings, "DJANGO_MCP_GET_SERVER_INSTRUCTIONS_TOOL", True):
             async def _get_server_instructions():
-                return self._mcp_server.instructions or ""
+                return self._lowlevel_server.instructions or ""
 
             self._tool_manager.add_tool(
                 fn=_get_server_instructions,
@@ -181,11 +342,35 @@ class DjangoMCP(FastMCP):
                 description="Return MCP server instructions (if any). Always call first."
             )
 
+    async def list_resources(self):
+        resources = await super().list_resources()
+        listed = {str(resource.uri) for resource in resources}
+        return resources + [
+            MCPResource(uri=skill.uri, name=skill.name, description=skill.frontmatter["description"],
+                        mime_type="text/markdown")
+            for skill in self.skills or [] if skill.uri not in listed
+        ]
+
+    async def read_resource(self, uri, context=None):
+        uri = str(uri)
+        record = self._skill_files.get(uri)
+        if record is not None:
+            try:
+                content = read_skill_file(record)
+            except SkillFileChanged as exc:
+                logger.error("Skill file not served: %s", exc)
+                raise MCPError(code=INTERNAL_ERROR, message="Skill file changed since registration") from exc
+            return [ReadResourceContents(content=content, mime_type=skill_mime_type(record))]
+        if any(uri.startswith(root) for root in self._skill_roots):
+            # The manifest lists every file of the skill, so this one is not served.
+            raise MCPError(code=INVALID_PARAMS, message=f"Skill file not found: {json.dumps(uri)}", data={"uri": uri})
+        return await super().read_resource(uri, context)
+
     @property
     def session_manager(self) -> StreamableHTTPSessionManager:
         return StreamableHTTPSessionManager(
-            app=self._mcp_server,
-            event_store=self._event_store,
+            app=self._lowlevel_server,
+            event_store=None,
             json_response=True,
             stateless=True,  # Sessions will be managed as Django sessions.
         )
@@ -231,12 +416,12 @@ class DjangoMCP(FastMCP):
         Append instructions to the server instructions.
         This method is called by the Django view when a request is received.
         """
-        inst = self._mcp_server.instructions
+        inst = self._lowlevel_server.instructions
         if not inst:
             inst = new_instructions
         else:
             inst = inst.strip() + "\n\n" + new_instructions.strip()
-        self._mcp_server.instructions = inst
+        self._lowlevel_server.instructions = inst
 
     def register_mcptoolset(self, toolset):
         return toolset._add_tools_to(self._tool_manager)
@@ -446,7 +631,13 @@ class MCPToolset(metaclass=ToolsetMeta):
         for name, method in inspect.getmembers(self, predicate=inspect.ismethod):
             if not callable(method) or name.startswith("_"):
                 continue
-            tool = tool_manager.add_tool(sync_to_async(method))
+            confirmed = bool(getattr(method, "_dmcp_confirm", None))
+            if confirmed and not self.mcp_server.stateless:
+                raise ImproperlyConfigured(
+                    f"{self.__class__.__name__}.{name} uses @confirm, which needs a stateless server: clients "
+                    "confirm over MCP 2026-07-28, which a stateful server doesn't accept.")
+            # A @confirm tool answers "declined" as text, which an output schema would reject.
+            tool = tool_manager.add_tool(sync_to_async(method), structured_output=False if confirmed else None)
             if tool.context_kwarg is None:
                 forward_context = False
                 tool.context_kwarg = "_context"
@@ -535,6 +726,9 @@ class _DRFCreateAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 
@@ -570,6 +764,9 @@ class _DRFListAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 
@@ -605,6 +802,9 @@ class _DRFUpdateAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request, **{(self.view_class.lookup_url_kwarg or self.view_class.lookup_field): id}).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 
@@ -639,6 +839,9 @@ class _DRFDeleteAPIViewCallerTool(BaseAPIViewCallerTool):
             return self.view(request, **{(self.view_class.lookup_url_kwarg or self.view_class.lookup_field): id}).data
         except Exception as exp:
             logger.exception("Error in DRF tool invocation", exc_info=exp)
+            if isinstance(exp, APIException):
+                # mcp 2.x shows the client the text of ToolError only: DRF's errors are written for it.
+                raise ToolError(str(exp)) from exp
             raise exp
 
 

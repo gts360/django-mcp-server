@@ -1,0 +1,28 @@
+{
+  "case": {
+    "collection": "order",
+    "covers": "_id {} without accumulators: one empty group",
+    "id": "group-empty-id-no-accumulator",
+    "pipeline": [
+      {
+        "$group": {
+          "_id": {}
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 104,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "[{}]",
+          "type": "text"
+        }
+      ],
+      "isError": false
+    }
+  }
+}

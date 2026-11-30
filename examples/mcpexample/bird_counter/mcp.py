@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from django.db.models import QuerySet
 # For more advanced low level usage, you can use the mcp_server directly
 from mcp_server import mcp_server as mcp
@@ -5,6 +7,7 @@ from mcp_server.djangomcp import DjangoMCP
 
 from mcp_server import (
     MCPToolset,
+    confirm,
     drf_serialize_output,
     drf_publish_create_mcp_tool,
     drf_publish_update_mcp_tool,
@@ -69,8 +72,28 @@ class SpeciesCount(MCPToolset):
         return ret
 
 
-# To create a secondary MCP endpoint with its own isolated toolset, you can use the DjangoMCP constructor
-second_mcp = DjangoMCP(name="altserver")
+# To create a secondary MCP endpoint with its own isolated toolset, you can use the DjangoMCP constructor.
+# It is stateless so it can serve skills (mcp_skills/) and @confirm tools: both need MCP 2026-07-28.
+second_mcp = DjangoMCP(name="altserver", stateless=True, skills=Path(__file__).parent / "mcp_skills")
+
+
+class BirdCensusTools(MCPToolset):
+    """Write tools that ask the user first (served on /altmcp)."""
+    mcp_server = second_mcp
+
+    @confirm
+    def reset_species_count(self, name: str) -> str:
+        """Set the count of every species whose name contains `name` back to 0."""
+        updated = Bird.objects.filter(species__icontains=name).update(count=0)
+        return f"Reset {updated} species matching {name!r}."
+
+    @confirm(when=lambda args: args["amount"] > 100)  # ask only for unusually large sightings
+    def record_sighting(self, name: str, amount: int) -> str:
+        """Add `amount` birds to the count of species `name` (created if missing). Returns the new count."""
+        bird, _ = Bird.objects.get_or_create(species=name)
+        bird.count += amount
+        bird.save()
+        return f"{bird.species}: {bird.count}"
 
 
 @mcp.tool()

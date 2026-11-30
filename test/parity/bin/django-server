@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Rebuild the reference app's DB from the shared fixture and serve it.
+#   test/parity/bin/django-server [port]   (default 8765)
+# SQLite by default; PARITY_DATABASE_URL=postgres://… runs it on PostgreSQL (empty database).
+set -euo pipefail
+PARITY="$(cd "$(dirname "$0")/.." && pwd)"
+PY="${PYTHON:-python3}"
+cd "$PARITY/django_app"
+# Fixed hash seed: the "Full text search is supported on ..." list is built from a Python set.
+export PYTHONHASHSEED=0
+if [ -z "${PARITY_DATABASE_URL:-}" ]; then rm -f "${PARITY_DJANGO_DB:-db.sqlite3}"; fi
+"$PY" manage.py migrate -v0
+"$PY" manage.py load_parity_data
+exec "$PY" manage.py runserver "127.0.0.1:${1:-8765}" --noreload

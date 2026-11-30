@@ -1,0 +1,33 @@
+{
+  "case": {
+    "collection": "customer",
+    "covers": "a Django lookup in the field name (name__icontains) is not an extra_filters bypass → error",
+    "id": "match-lookup-suffix",
+    "pipeline": [
+      {
+        "$match": {
+          "name__icontains": "anna"
+        }
+      },
+      {
+        "$project": {
+          "name": 1
+        }
+      }
+    ],
+    "server": "default"
+  },
+  "response": {
+    "id": 108,
+    "jsonrpc": "2.0",
+    "result": {
+      "content": [
+        {
+          "text": "Error executing tool query_data_collections: Cannot resolve keyword 'name__icontains' into field. Choices are: active, country, id, name, signed_up_on",
+          "type": "text"
+        }
+      ],
+      "isError": true
+    }
+  }
+}
