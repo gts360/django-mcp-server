@@ -794,3 +794,33 @@ class ConfirmTest(TestCase):
 
         with self.assertRaisesRegex(ImproperlyConfigured, "delete_everything uses @confirm, which needs a stateless"):
             stateful.register_mcptoolset(StatefulTools())
+
+
+from .mcp import second_mcp
+
+
+class AltServerDemoTest(TestCase):
+    """The sample's /altmcp server serves the bird-census skill and asks before its write tools run."""
+
+    server = second_mcp
+    call = ConfirmTest.call
+    rpc = SkillsTest.rpc
+
+    def test_serves_the_demo_skill(self):
+        listed = self.rpc(self.server, "skills/list")[0]["result"]["skills"]
+        self.assertEqual([s["uri"] for s in listed], ["skill://bird-census/SKILL.md"])
+
+    def test_reset_asks_first_and_runs_after_accept(self):
+        Bird.objects.create(species="Robin", count=3)
+        asked = self.call("reset_species_count", {"name": "Robin"})["result"]
+        self.assertEqual(asked["resultType"], "input_required")
+        self.assertEqual(Bird.objects.get(species="Robin").count, 3)
+
+        done = self.call("reset_species_count", {"name": "Robin"}, state=asked["requestState"],
+                         answer={"action": "accept", "content": {}})["result"]
+        self.assertEqual(done["content"][0]["text"], "Reset 1 species matching 'Robin'.")
+        self.assertEqual(Bird.objects.get(species="Robin").count, 0)
+
+    def test_small_sighting_runs_without_asking(self):
+        result = self.call("record_sighting", {"name": "Robin", "amount": 2})["result"]
+        self.assertEqual(result["content"][0]["text"], "Robin: 2")
